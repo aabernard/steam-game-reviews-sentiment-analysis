@@ -1,0 +1,207 @@
+---
+title: "project_planning"
+author: "Alyssa Bernard"
+date: "2025-09-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(jsonlite)
+```
+
+### Overview
+
+This project aims to use `sentimentr` alongside keyword-based qualitative analysis to study how player talk about video games in Steam reviews and how this differs between indie and AAA titles. Specifically, I want to explore whether the keywords in game reviews reflects different values, such as community and personal impact for indies versus mechanics, strategy, or monetization in AAA titles, and how these values align with the sentiment `(positive, neutral, or negative)` scores given. I will also look at whether players who spend more hours in a game are more likely to give a "recommended" review, and whether this changes between indie and AAA games. And lastly, I am curious about how sentiment and "helpfulness" ratings are connected in Steam reviews. To answer these questions, I will consider the relationships between review sentiment, hours played, recommendation status, helpfulness value, game type, and maybe other factors like release year and genre.
+
+My main questions are:
+
+1\. How do hours played relate to whether a user recommends a game? Does this relationship differ between indie and AAA titles?
+
+2\. How does the sentiment expressed in reviews vary across game type, genre, and release year?
+
+3\. How do keywords reflecting player values *(e.g., community, strategy, monetization)* align with sentiment and recommendation status?
+
+4\. Is there a relationship between review helpfulness and sentiment or recommendation?
+
+### Anticipated Results - Photos submitted on Canvas
+
+-   Positive relationship between recommended reviews and hours played, in both indie and AAA groupings
+    -   I wouldn't be surprised though if this wasn't true, I can think of some instances where it wouldn't be quite right (like, AAA players leaving negative reviews despite many hours played if they feel frustrated by in-game purchases)
+-   More emotional and "life-changing" focused reviews for indie games, less reviews over all
+    -   But wonder, how this changes between genres? or year of release?
+-   More skill, strategy, and purchasable material focused reviews for AAA games, more reviews out of the two groupings
+    -   How does this change between genres? or year of release?
+-   I expect to see an influx of reviews during COVID, especially for online games between both groupings
+    -   Perhaps more community focused reviews during this time, since gaming brought a lot of people community during the lockdowns
+    -   Or maybe they will be distraction focused, since gaming became coping and escape for many
+-   Genre-level comparisons between AAA and indie titles may reveal that certain categories/tags drive differences between AAA and indie.
+
+### Verifying These Ideas
+
+-   Compare AAA and indie using summary tables of average sentiment scores, hours played, recommendation rates, keywords, maybe themes? and helpfulness across genres
+
+-   Boxplots will show the variation in hours, recommended status, and sentiment across top games/genres among both groups
+
+-   Time series will show changes in review volume and sentiment across release years
+
+-   Simple bar charts showing how often words appear in indie vs. AAA
+
+### Raw Data Preview
+
+The data set I chose has approximately 23,000 csvs, each representing one game's reviews at the time of scraping. Professor Crow found this data on Mendeley Data during our first check in: <https://data.mendeley.com/datasets/jxy85cr3th/2>, I've since requested the published paper where the data was used to see what they were able to get out of it. It doesn't contain really any of the games I want to look into, but their scraper is published too so if I have time I may try to pull them from Steam.
+
+-   CSV CONTENTS:
+
+    -   `review` (text of review)
+
+    -   `hours` (hours played at time of review)
+
+    -   `recommend` (boolean: recommend or not)
+
+    -   `helpfulness` (number vote-based helpfulness score)
+
+    -   `date` (review date)
+
+The .csv file names are also important, they tell us the game id and amount of reviews in the spreadsheet, which does not always line up with the total reviews `(gameid_reviews.csv)`. There's a .json that preserves all the metadata, telling us which game ids correspond to what games, and information like release date, genre tags, etc.
+
+### Raw Data Preview
+
+First I want to look into how the meta data .json is structured, and then convert it to a data frame that I can manipulate. I have two ideas for how to use this metadata, but I'm not sure which is more effective: 1. once I have chosen games, I can make each variable of interest here a column in each game review dataset, 2. alternatively I could join all of the AAA datasets together, with a column for each metadata variable, and all of the indie datasets together.
+
+```{r}
+# load meta data using jsonlite, not going to preview it because it is 23,000 lists of lists 
+game_metadata_raw <- fromJSON("games.json", simplifyDataFrame = F)
+
+# Convert list into tibble, I used ChatGPT to generate this code 
+game_metadata_df <- tibble(
+  game_id = names(game_metadata_raw),
+  name = map_chr(game_metadata_raw, "name", .default = NA),
+  positive = map_int(game_metadata_raw, "positive", .default = NA),
+  negative = map_int(game_metadata_raw, "negative", .default = NA),
+  genres = map(game_metadata_raw, "genres"),
+  release_date = map_chr(game_metadata_raw, "release_date")
+)
+
+# add total_reviews column, flatten genres into strings, pull variables of interest, pull top five games with 
+# the most observations 
+game_metadata_df <- game_metadata_df %>%
+  mutate(
+    total_reviews = positive + negative,
+    genres = map_chr(genres, ~ paste(.x, collapse = ", ")) # https://purrr.tidyverse.org/reference/map.html
+  ) %>%
+  select(game_id, name, positive, negative, total_reviews, release_date, genres) 
+
+slice_max(game_metadata_df, order_by = total_reviews, n = 5)
+
+write_csv(game_metadata_df, "game_metadata.csv")
+```
+
+When the .json was first read in, it was a jumbled and confusing nested list of lists, with each variable as an element in the lists. I wanted to flatten this into a data frame with specific variables of interest so I could look at the data clearly. I ran into some issues looking for resources that could help me, most of the .jsonlite docs online focus on much smaller unnested files. So I went to ChatGPT and it helped me reorganize the lists into a tibble with my variables of interest, and then I used mutate(), select(), and slice_max() to pull the top five games based on amount of reviews.
+
+Now that we have successfully converted our metadata into a data frame, we can move onto looking at the game reviews themselves.
+
+```{r}
+# one .csv example, all are structured the same
+cyberpunk_2077_review <- read_csv("Game Reviews/1091500_26290.csv", show_col_types = F)
+
+slice_head(cyberpunk_2077_review, n = 5)
+```
+
+From this we can see that, in the game review datasets, each row corresponds to a single user review, with the variables playtime (in hours), post date, helpfulness vote rating, the review text itself, if the reviewer was given early access to the game, and whether or not the game was recommended by the user.
+
+To check if all of the .csvs are organized this way, I'll look at one more dataset examples. I know three makes a pattern, but for sake of brevity, we are going to stick to two.
+
+```{r}
+game_metadata_df %>% 
+  filter(total_reviews == 50) %>%
+  slice_head(n = 3)
+```
+
+```{r}
+christmas_review <- read_csv("Game Reviews/825060_51.csv", show_col_types = F)
+
+slice_head(christmas_review, n = 5) # games under 50, why?
+
+```
+
+### Data Checks
+
+I am just going to focus on how R reads in my example dataset `cyberpunk_2077_review`, since I named all of the types in the `games_metadata_df`.
+
+```{r}
+str(cyberpunk_2077_review)
+```
+
+This output shows me that there are 26,290 reviews in this dataset with 7 variables recorded. The only two that need to be converted would be `recommend` and `post_date`. I will probably end up wrapping this into a function, especially if I will be keeping all of these datasets separate.
+
+```{r}
+sum(is.na(cyberpunk_2077_review))
+```
+
+One thing this makes me wonder, how many of these NAs come from early access review being false?
+
+```{r}
+sum(is.na(cyberpunk_2077_review$early_access_review))
+```
+
+So most of them, I will probably end up dropping this variable all together, I am not really interested in studying it's relationship to game reviews.
+
+```{r}
+slice_head(cyberpunk_2077_review, n = 5)
+```
+
+```{r}
+slice_tail(cyberpunk_2077_review, n = 5)
+```
+
+From the head/foot of the data, it's clear I will have to find some way to filter for only reviews written in English, and that I definitely want to drop early access reviews from the data, or maybe even separate them into their own mini subsection to study.
+
+### Anticipated Tasks
+
+For my own sake, I am organizing this as something of a to-do list:
+
+-   LLM for non-english reviews
+
+    -   Identify language
+
+    -   Translate into English
+
+    -   Explore differences
+
+<!-- -->
+
+-   Data Wrangling
+
+    -   How do we want to sample games to build a 100,000 games dataset to answer your questions, cluster sampling or stratified sampling?
+
+        -   Convert `post_date` into a date object using lubridate, and recommend into a boolean
+
+        -   Drop `early_access_review` since its missing so many values and irrelevant to my research
+
+        -   Create groupings to compare across indie vs AAA games, or maybe actually talk to Professor Crow to figure out the best way to organize this huge data
+
+        -   Combine metadata and reviews
+
+-   Visualization Tasks
+
+    -   Scatterplots of playtime vs reccomend
+
+    -   histograms to summarize playtime distributions
+
+    -   faceted scatterplots and boxplots by AAA and indie, maybe by genre too
+
+    -   plot review counts or recommendation ratios over time to see sentiment shifts
+
+-   Text Analysis
+
+    -   Use sentimentr on the game reviews
+
+    -   compare whether sentiment aligns with recommendation labels
+
+    -   track avg. sentiment scores over time and between indie vs AAA games
+
+    -   Tokenize review text and calculate word frequencies
+
+    -   create word counts or barplots of most common keywords in positive vs. negative reviews

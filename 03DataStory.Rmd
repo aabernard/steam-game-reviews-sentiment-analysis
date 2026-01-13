@@ -1,0 +1,389 @@
+---
+title: "Data Story of Steam Reviews"
+author: "Alyssa Bernard"
+date: "2025-11-21"
+output: 
+  html_document: 
+    theme: cosmo
+    code_folding: hide
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+# libs you will need
+library(tidyverse)
+library(mosaic)
+library(sentimentr)
+library(knitr)
+
+# metadata, review data combined, with new variables: early access (y/n), playtime_cat, playtime_subcat
+game_reviews <- read_csv("game_reviews_20_var.csv")
+# metadata, review data, new variables, and translation + language column
+all_reviews_labeled <- read_csv("all_game_reviews_translated.csv")
+# metadata, review data, language, and sentiment scores (WITH SPAM REVIEWS)
+all_game_reviews_scored <- read_csv("game_reviews_sentiment.csv")
+# metadata, review data, language, and sentiment scores (NO SPAM, NO ASCII)
+all_game_reviews_scored_v2 <- read_csv("game_reviews_sentiment_no_spam.csv")
+
+# custom ggplot theme for consistent color + background styling
+fav_theme <- function() {
+  rec_colors <- c(
+  "Recommended" = "mediumturquoise",
+  "Not Recommended" = "coral"
+)
+ list( 
+    scale_fill_manual(values = rec_colors),
+    theme(
+      panel.background = element_rect(fill = "grey90", color = "black", linewidth = 1),
+      panel.grid.major = element_line(color = "grey40"),
+      panel.grid.minor = element_line(color = "grey70", linetype = "dashed"),
+      plot.background = element_rect(fill = "white"),
+      plot.title = element_text(size = rel(1.5), face = "bold"),
+      axis.title = element_text(face = "bold")
+    )
+  )
+}
+
+# custom ggplot theme for background styling in sentiment plots 
+bg_theme <- function() {
+ list( 
+    theme(
+      panel.background = element_rect(fill = "grey90", color = "black", linewidth = 1),
+      panel.grid.major = element_line(color = "grey40"),
+      panel.grid.minor = element_line(color = "grey70", linetype = "dashed"),
+      plot.background = element_rect(fill = "white"),
+      plot.title = element_text(size = rel(1.5), face = "bold"),
+      axis.title = element_text(face = "bold")
+    )
+  )
+}
+```
+
+## Introduction and Background
+
+Despite what you may think, the success of a title is not usually *really* decided by professional critics, but by the gaming community. Steam, the most dominant digital storefront for PC games, hosts millions of reviews written by gamers that serve as one the primary meters for a game's quality, alongside social media posts and probably word of mouth discussion between friends. The platforms primary binary metric of "recommended" and "not recommended", however, often fails to capture the nuance of player experiences. The main goal of this project was to look further into the binary label and use `sentimentr`, an R package that uses Natural Language Processing, to analyse the emotional sentiment hidden in popular Steam games user-generated reviews.
+
+## Statistical Computing Summary
+
+The data explored here was derived from Hisham Abdelqader for his study "Using Generative AI to Uncover What Drives Player Enjoyment in PC and VR Games" (2025). While the original repository contained metadata for over 23,000 games, I focused my analysis on the "popular" gaming landscape. I filtered for games with at least 30,000 total reviews and selected a random sample of 200 titles. The final dataset consists of 10,340 reviews spread across 188\* games, providing a statistically significant cross-section of the industry to explore how gamers make meaning.
+
+Building a usable dataset from Abdelqader's original data containing seperate datasets for over 23,000 games presented the most significant challenge in this project. My initial goal was to analyse all of the reviews for the 188 sampled games, but after combining the separate files into one large file, the resulting dataset was 2.7 gigabytes, containing over 9 million reviews. For reference, this is huge compared to our final 5.2 megabyte dataset containing just over 10,000 reviews.
+
+Instead of working with the 9 million reviews, and significantly slowing this project down, I randomly sampled 55 reviews for each of the 188 games, again resulting in a dataset with 10,340 reviews in total. Once the data was managable, I worked alongside Seamus Jackson to translate the non-English reviews using Python and did the R analysis solo. Using R, I also developed several new data points to better analyze player behavior:
+
+-   Playtime Categories: the raw playtime numbers recorded by Steam are hard to visualize, so I wrote code to group players into specific "buckets" (ex. "15–50 hours").
+-   Early Access: created binary flags for whether a review was written in early access or not.
+-   Studio Labeling: I used Generative AI (Gemini 2.5 Flash) to label game studios as either "Indie" or "AAA", see `gemini_game_type_prompt.tex` for further details.
+-   Combined Native English and Translated Reviews into one column
+
+Finally, to ensure the sentiment scores were real, I used Gemini 3 Pro to generate text filtering\* to hunt down and remove "spam" reviews, like ASCII art or users repeating the same word 500 times, that were artificially skewing the results, see `gemini_regex_prompt.tex` for prompt.
+
+`* The loss of twelve games was because they were apart of Abdelqader's VR Game dataset,` `which was pulled from the Meta Storefront, not Steam`
+
+## Data Story
+
+Before we can get into how players talk about games, we need to get a sense of where they're talking from.
+
+```{r}
+
+indie_v_aaa <- game_reviews %>%
+  group_by(game_type) %>%
+  summarise(titles = n_distinct(game_id))
+
+  
+indie_v_aaa %>%
+  kable(
+    col.names = c("Game Type", "Number of Titles"),
+    align = "c" 
+  )
+
+```
+
+In the sample of 188 popular Steam titles, the split between 113 Indie and 75 AAA titles stands out. Even though big studios (AAA) dominate the marketing we see for games, independently owned studios (Indie) clearly have a huge presence in the actual distribution of what games are on Steam.
+
+```{r}
+
+rec_by_type <- game_reviews %>%
+  group_by(game_type, recommend) %>%
+  summarise(reviews = n(), .groups = "drop")
+
+rec_by_type_plot <- ggplot(rec_by_type, aes(x = game_type, y = reviews, fill = recommend)) +
+  geom_col(color = "black", position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Game Type",
+    x = "Game Type",
+    y = "Number of Reviews",
+    fill = "Recommendation"
+  ) +
+ fav_theme()
+
+rec_by_type_plot
+
+```
+
+AAA games have nearly double the amount of Not Recommended reviews, even with the smaller representation in the data. AAA titles often come with $70 price tags and massive marketing hype, setting an incredibly high bar for player satisfaction. Indie games, often cheaper and more focused on niche mechanics, have an easier time meeting, and exceeding, player expectations.
+
+### Early Access Landscape
+
+One detail of this environment that matters is "Early Access." Gamers who play early-access demos are (most often) essentially reviewing an unfinished product, which should, in theory, tank rating scores. But the data in this sample actually shows a double standard when early-access reviews are seperated by studio type.
+
+```{r}
+
+game_reviews <- game_reviews %>%
+  mutate(
+    early_access = ifelse(is.na(early_access_review), "No", "Yes")
+  ) %>%
+  relocate(early_access, .after = early_access_review) 
+
+rec_by_early <- game_reviews %>%
+  group_by(game_type, early_access, recommend) %>%
+  summarise(reviews = n(), .groups = "drop")
+
+rec_by_early %>% 
+  kable(
+    col.names = c("Game Type", "Early Access?", "Reccommend Status","Review Count"), 
+    align = "c"
+  )
+
+rec_by_early_plot <- ggplot(rec_by_early, aes(x = early_access, y = reviews, fill = recommend)) +
+  geom_col(color = "black", position = "fill") +
+  facet_wrap(~game_type) + 
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Early Access Status",
+    x = "Early Access?",
+    y = "Number of Reviews",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_early_plot 
+
+```
+
+Early Access play tests harm AAA titles more often than Indie titles in this sample, with major studios receiving about double the "Not Recommended" reviews when compared to independently owned studios.
+
+### Playtime Landscape
+
+It would seem obvious that the more you play a game, the more you like it. But the initial attempts to graph playtime fell apart becuase two players had logged thousands of hours and threw the averages off. So players were divided into playtime categories, from "New" (less than 1 hour at the time of review) to "Veteran" (over 600 hours at the time of review). The pattern that emerged in the eight categories recommendation status was subtlety U-shaped.
+
+```{r}
+
+# ordering from data_exploration seems to be lost from read_csv, so need a mutation before plotting to showcase the U-shape
+playtime_order <- c("< 1 hr", "1–5 hrs", "5–15 hrs", "15–50 hrs", 
+                    "50–150 hrs", "150–300 hrs", "300–600 hrs", "> 600 hrs")
+
+game_reviews <- game_reviews %>%
+  mutate(playtime_subcat = factor(playtime_subcat, levels = playtime_order))
+
+# plot recommendation status by playtime
+rec_by_playtime_subcat_plot <- ggplot(game_reviews, aes( x = playtime_subcat, fill = recommend)) +
+  geom_bar(position = "fill", color = "black") +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Playtime Category",
+    x = "Playtime Subcategory",
+    y = "Percentage of Reviews",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_playtime_subcat_plot
+
+```
+
+The extreme ends of the playtime spectrum mirror each other: early quitting and deep familiarity both receiving higher criticism.
+
+The less than 1 hour group has the highest negativity among players, with more than half of the reviews given a "Not Recommended" status. Everything from 1–5 hrs → 5–15 hrs → 15–50 hrs → 50–150 hrs → 150–300 hrs shows a relatively high recommendation rate (lots of green). There are small shifts, but the overall negativity stays in the same low range.Then the 300–600 hour group has a jump in negative reviews, riding closer to the 1-5 category. The above 600 hour group continues this pattern, with slightly more negatively than the 300–600 hour group.
+
+### Sentiment Landscape
+
+Moving past the simple Yes/No recommendation status and looking at review text itself, messiness of human input becomes pretty impossible to ignore. A lot of the reviews in the sample were essentially spam, long strings of repeated words probably meant to exploit the algorithm. After cleaning that all out, the sentiment patterns became clearer.
+
+But so did another aspect of noise:
+
+```{r}
+
+sentiment_plot <- ggplot(all_game_reviews_scored_v2, aes(x = ave_sentiment)) +
+   geom_histogram(binwidth = .08, color = "black", fill = "coral") +
+   labs(
+     title = "Distribution of Sentiment Scores",
+     x = "Sentiment Score",
+     y = "Number of Reviews"
+   ) +
+   bg_theme()
+ 
+sentiment_plot
+
+```
+
+The spike at zero stands out and compresses the other data points beyond recognition. About a fifth of Steam reviewers treat the text box as a place for neutral commentary or simple descriptors with no emotional tone. Their actual opinion lives entirely in the thumbs-up/thumbs-down system.
+
+#### Neutrality Examined
+
+This sample of the neutral cluster shows that many are not composed of balanced critiques. Instead, the text field is often treated as a space for memes and single-words relying entirely on the binary "Recommended" toggle to convey the user's actual stance. As shown in the sample below, these entries are linguistically empty for the purposes of sentiment analysis.
+
+```{r}
+
+set.seed(112)
+
+non_neutral_reviews_ex <- all_game_reviews_scored_v2 %>% 
+     filter(ave_sentiment == 0) %>%
+     select(name, recommend, review_for_analysis) %>%
+     sample_n(size = 10)
+
+non_neutral_reviews_ex %>%
+  kable(
+    col.names = c("Game Name", "Status", "Review Text"),
+    align = "l" 
+  )
+
+```
+
+Reviews like "gaga," "Lightsaber go BRRRRRRR," or "This game depicts EXACTLY my visits to my Eastern-European family for Christmas." offer no descriptive adjectives for an algorithm to score. These entries flatten the overall sentiment distribution without adding insight to sentiment analysis since they really do not state opinions. By filtering out this subset, the linguistic ambiguity and meme-culture noise are removed to focus on users who articulated with more emotional amplifiers or negators.
+
+#### Polarity Examined
+
+After isolating the non-neutral reviews, emotional expression is still pretty muted.
+
+```{r}
+
+non_neutral_reviews <- all_game_reviews_scored_v2 %>% 
+  filter(ave_sentiment != 0) 
+
+ggplot(non_neutral_reviews, aes(x = ave_sentiment, y = "")) +
+  geom_jitter(alpha = 0.2, color = "cornflowerblue") +
+  scale_x_continuous(breaks = seq(-2, 2, by = 1)) +
+  labs(
+    title = "Distribution of Sentiment Scores (Non_Neutral)",
+    x = "Sentiment Score",
+    y = ""
+  ) +
+  bg_theme() + 
+  theme(
+    axis.line.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank(),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank()
+  )
+
+```
+
+When reviewers do express sentiment, the distribution skews positive, concentrated between 0 and 1, while genuine high-intensity negative reviews remain rare.
+
+```{r}
+
+ggplot(non_neutral_reviews, aes(x = ave_sentiment, fill = recommend)) +
+  geom_density(alpha = 0.5) +
+  labs(
+    title = "Recommended vs. Not Recommended (Non-Neutral)",
+    x = "Sentiment Score",
+    y = "Density",
+    fill = "Status"
+  ) +
+  scale_fill_manual(values = c("coral", "cornflowerblue")) +
+  bg_theme()
+
+```
+
+Recommendation status behaves as expected. Recommended reviews cluster positively, Not Recommended reviews negatively, but the large overlap between the two distributions demonstrates that sentiment analysis alone cannot reliably predict a user’s final verdict. This suggests a distinction between emotional language and evaluative judgment, where users may “recommend” a flawed but beloved game or refuse to recommend a technically sound one for personal reasons.
+
+```{r}
+
+ggplot(non_neutral_reviews, aes(x = game_type, y = ave_sentiment, fill = game_type)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  coord_flip() +
+  labs(
+    title = "Sentiment Comparison: Indie vs. AAA (Non-Neutral)",
+    x = "",
+    y = "Sentiment Score"
+  ) +
+  scale_fill_manual(values = c("coral", "cornflowerblue")) +
+  theme(legend.position = "none") +
+  bg_theme()
+
+```
+
+Comparisons between Indie and AAA titles show subtle but consistent differences. Indie games receive slightly higher and more even first and third quartiles, while AAA titles exhibit more negative outliers.
+
+```{r}
+
+top_5_data_non_neutral <- all_game_reviews_scored_v2 %>%
+  filter(language == "en" | language == "ru" | language == "zh-cn" | language == "ko" | language == "de") %>%
+  filter(ave_sentiment != 0)
+
+ggplot(top_5_data_non_neutral, aes(x = language, y = ave_sentiment)) +
+  geom_boxplot(fill = "coral", outlier.alpha = 0.5) + 
+  labs(
+    title = "Sentiment by Language (Non-Neutral Only)",
+    x = "Language",
+    y = "Sentiment Score"
+  ) +
+  bg_theme()
+
+```
+
+Language-based analysis indicates a mild hierarchy in translated sentiment, with German reviews skewing most positive and Simplified Chinese and Russian reviews trending lower, and English and Korean in the middle. All top five languages have a similar median sentiment. The range could reflect cultural differences, but could also reflect the loss of nuance in translation.
+
+```{r}
+
+my_palette <- colorRampPalette(c("cornflowerblue", "coral"))(8)
+
+non_neutral_reviews <- all_game_reviews_scored %>% 
+  filter(ave_sentiment != 0) 
+
+# mutate again
+non_neutral_reviews <- non_neutral_reviews %>%
+  mutate(playtime_subcat = factor(playtime_subcat, levels = playtime_order))
+
+ggplot(non_neutral_reviews, aes(x = playtime_subcat, y = ave_sentiment, fill = playtime_subcat)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  coord_flip() +
+  scale_y_continuous(breaks = seq(-2, 2)) +
+  labs(
+    title = "Sentiment Distribution by Playtime (Non-Neutral)",
+    x = "Playtime Category",
+    y = "Sentiment Score"
+  ) + theme(legend.position = "none") +
+  scale_fill_manual(values = my_palette) +
+  bg_theme() 
+
+```
+
+The sentiment trend here mirrors the U-shape in recommendation rates, but with a softer shape. Early quitters, \< 1-5 hours, and the 300–600 hour group show the lowest positivity, while the 5–150 hour range remains the most favorable.
+
+```{r}
+
+playtime_stats <- non_neutral_reviews %>%
+  group_by(playtime_subcat) %>%
+  summarize(
+    count = n(),
+    mean_sentiment = round(mean(ave_sentiment),2),
+  ) 
+
+playtime_stats %>%
+  kable(
+    col.names = c("Playtime Category", "Count", "Mean Sentiment"),
+    digits = 2
+  )
+
+
+```
+
+After the favorable mid range, sentiment drops to an average 0.13 in the 300–600 hour group. But unlike the Recommended/Not Recommended data, the \>600 hour group rebounds to 0.18, suggesting that some ultra-long-term players recover a more positive tone even with their higher Not Recommended status compared to lower playtime categories.
+
+## TL;DR : Key Findings
+
+-   Steam's binary “Recommended/Not Recommended” metric hides some nuance, but sentiment in written reviews is generally mildly positive but still close to neutral, even after reviews scoring a 0 are removed.
+-   Indie games in this sample show slightly higher sentiment and fewer extreme negatives than AAA titles.
+-   Early Access harms AAA titles more than Indie ones.
+-   Playtime forms a soft U-shape, with very short and very long playtimes receiving more criticism, while the 5–150 hour range is the most positive overall (in Recommend/Not Recommend and sentiment).
+-   After filtering out spam, sentiment clusters between 0 and 1, with strong negativity being rare.
+-   Language differences appear, but may be shaped by translation loss rather than culture alone.

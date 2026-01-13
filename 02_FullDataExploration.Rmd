@@ -1,0 +1,574 @@
+---
+title: "Full Data Exploration"
+author: "Alyssa Bernard"
+date: "2025-11-21"
+output: 
+  html_document: 
+    theme: cosmo
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+# neccessary libraries
+library(tidyverse)
+library(mosaic)
+library(sentimentr)
+
+# custom ggplot functions
+fav_theme <- function() {
+  rec_colors <- c(
+  "Recommended" = "mediumturquoise",
+  "Not Recommended" = "coral"
+)
+ list( 
+    scale_fill_manual(values = rec_colors),
+    theme(
+      panel.background = element_rect(fill = "grey90", color = "black", linewidth = 1),
+      panel.grid.major = element_line(color = "grey40"),
+      panel.grid.minor = element_line(color = "grey70", linetype = "dashed"),
+      plot.background = element_rect(fill = "white"),
+      plot.title = element_text(size = rel(1.5), face = "bold"),
+      axis.title = element_text(face = "bold")
+    )
+  )
+}
+
+bg_theme <- function() {
+ list( 
+    theme(
+      panel.background = element_rect(fill = "grey90", color = "black", linewidth = 1),
+      panel.grid.major = element_line(color = "grey40"),
+      panel.grid.minor = element_line(color = "grey70", linetype = "dashed"),
+      plot.background = element_rect(fill = "white"),
+      plot.title = element_text(size = rel(1.5), face = "bold"),
+      axis.title = element_text(face = "bold")
+    )
+  )
+}
+
+```
+
+## Research Questions
+
+1. How many Indie and AAA titles are present?  
+2. How many languages are present?  
+3. How many recommended and not recommended reviews are there in the dataset?  
+4. How does sentiment vary between AAA and Indie titles? 
+5. How does sentiment vary by language?  
+6. How does sentiment vary by playtime? 
+7. How does sentiment vary by recommendation status?
+
+## Data Import and Preperation
+
+The data preparation phase presented several technical obstacles, ranging from unreliable metadata tags to hardware limitations during translation. Below is the workflow used to resolve these issues.
+
+```{r message=FALSE}
+
+# all game metadata
+game_metadata_df <- read_csv("game_metadata.csv", show_col_types = F)
+
+# metadata, review data combined, with new variables: early access (y/n), playtime_cat, playtime_subcat
+game_reviews <- read_csv("game_reviews_20_var.csv", show_col_types = F)
+
+# metadata, review data, new variables and LANGUAGE column
+all_reviews_labeled <- read_csv("reviews_labeled.csv", show_col_types = F)
+
+# fragmented translated reviews
+short_reviews <- read_csv("short_reviews_translated.csv", show_col_types = F)
+long_reviews <- read_csv("223_long.csv", show_col_types = F)
+
+# metadata, review data, language, and sentiment scores (WITH SPAM REVIEWS)
+all_game_reviews_scored <- read_csv("game_reviews_sentiment.csv", show_col_types = F)
+
+# metadata, review data, language, and sentiment scores (NO SPAM, NO ASCII)
+all_game_reviews_scored_v2 <- read_csv("game_reviews_sentiment_no_spam.csv", show_col_types = F)
+
+```
+
+
+## Trials and Tribulations
+
+### Unreliable Game Classification
+
+*Issue:* The initial plan to classify game type using Steam's user-generated tags was flawed. User tags are unvetted, and many "Indie" games lack the tag, while some AA games are mislabeled.
+*Solution:* I sampled games with high review counts (>30,000) and utilized Gemini 2.5 Flash to classify the developer/publisher studios as Indie or AAA.
+
+```{r}
+
+# filter metadata for high-volume games
+high_volume_gr_30 <- game_metadata_df %>%
+  filter(total_reviews >= 30000)
+
+# sample 200 games and prepare for external labeling in Gemini's online interface
+set.seed(13)
+
+sampled_200_games <- high_volume_gr_30 %>%
+  sample_n(size = 200) %>%
+  mutate(game_type = NA) # this column is what I asked Gemini to fill in, see `gemini_game_type_prompt.tex`
+
+```
+
+### Big Data Volume & File Matching
+
+*Issue:* The raw review data existed as 23,000 separate CSV files. Joining all reviews for the sampled games resulted in a 2.7GB dataset (over 9 million rows of review data), which would be impossible to analyse on my local hardward.
+*Solution:* I worked with Gemini to implemented a file-matching function to locate only the relevant CSVs, joined them, and then performed stratified sampling (55 reviews per game) to create a manageable dataset of ~10,340 reviews.
+
+```{r, eval = FALSE}
+
+# set path to the folder with all 23,000 game reviews
+review_dir <- "Game Reviews"
+
+# create a character vector full of the file names in review_dir
+list_review_files <- list.files(
+  path = review_dir,
+  full.names = T
+)
+
+# extracts game_ids from the smaller sample data into a character vector
+sampled_game_ids <- as.character(games$game_id)
+
+# sampled_game_ids
+
+# I used Gemini 2.5 Flash to generate this part of the code
+sampled_review_files <- list_review_files[
+  # apply a function to every file path to check if its game_id was sampled
+  sapply(list_review_files, function(file_path) {
+    # extract the full file name
+    file_name <- basename(file_path)
+    # extract the game_id by splitting the vector at _ and taking the first element
+    game_id_from_file <- strsplit(file_name, "_")[[1]][1]
+    
+    # check if this game_id is in our sampled 200
+    return(game_id_from_file %in% sampled_game_ids)
+  })
+]
+
+# print the total number of files that were successfully matched between review_dir and sampled_game_ids
+length(sampled_review_files)
+
+# read in the nine million reviews, after writing them to a csv
+BIG_game_review_data <- read_csv("game_reviews_188.csv")
+
+# take a sample of 55 for each of the 188 games in the dataset
+small_game_review_data <- BIG_game_review_data %>%
+  group_by(game_id) %>%
+  sample_n(size = 55) %>%
+  ungroup()
+
+```
+
+### Translation Constraints
+
+Before we (Alyssa Bernard & Seamus Jackson) could translate the reviews in this dataset from their original language to English, we used 
+the NLP Python library `langdetect` to classify the languages present in the dataset. We created a new dataset 
+where there were only non-English reviews to save computing resources. 
+
+Then, we turned to LM Studio to translate the non-English reviews to English, but we ran into limitations 
+with local hardware specifically with the longer reviews bogging down translation speeds and in some cases
+causing crashes. From there, we split the dataset into two smaller ones, one being short reviews and one full of long reviews. Still,
+LM Studio was unable to do the job. 
+
+Our solution to this was to outsource the computational resources, so we found `DeepL` which allows 500,000 
+characters of translation. Between two free trial accounts, we were able to translate 5723 of the 6288 non-English reviews.
+That covered 168 of the 188 games in the original dataset. 
+
+The translation between both of our accounts resulted in two datasets that will need to be joined with each other and the English reviews, then
+tidied before sentiment analysis can happen. While the limitations introduced by local hardware 
+bottlenecking do introduce sampling bias, once English reviews are joined back into the dataset we still have a 
+large, representative sample. 
+
+*Issue:* The dataset contains 43 different languages. Local LLM translation crashed due to hardware constraints on long reviews. 
+*Solution:* We utilized the DeepL API to translate 5,723 non-English reviews, then joined these back with the English dataset.
+
+```{r}
+
+# join short reviews and long reviews together
+game_reviews_translated <- bind_rows(short_reviews, long_reviews)
+
+# join new translated data with data containing english reviews
+data_to_add <- game_reviews_translated %>%
+  select(user, playtime, post_date, review_en, length) # made data_to_add to avoid x. and y. duplicates in columns
+
+all_game_reviews <- all_reviews_labeled %>%
+  left_join(
+    data_to_add,
+    by = c("user", "playtime", "post_date")
+  ) 
+
+```
+
+### Data Type Conversions and New Variables
+
+While I've condensed them all in this code block, these mutations to the data happened at various points in the project. 
+
+First, I standardized the `game_type` variable to correct for case inconsistencies in the external classification data (merging “indie” and “Indie”, and handling for possible future issues with AAA).
+
+Next, I created two categorical variables for playtime (`playtime_cat` and `playtime_subcat`). As detailed later in the visualization section, raw playtime data was too noisy and heavily skewed by outliers to plot directly. I initially created a broad 4-level category (`playtime_cat`), but realized it lacked the granularity to detect specific user behaviors. Consequently, I engineered the more granular 8-level `playtime_subcat`, which was essential for uncovering the non-linear “U-shape” relationship between playtime and user sentiment.
+
+I also reorganized the dataframe structure to improve readability, because I am anal and it made the most sense to me in the order I put it in. 
+
+```{r}
+
+metadata <- c("game_id", "name", "positive", "negative", "total_reviews", 
+              "release_date", "genres", "game_type", "publisher", "developer", 
+              "recommend", "early_access", "early_access_review")
+
+all_game_reviews <- all_game_reviews %>%
+  mutate(
+    early_access = ifelse(is.na(early_access_review), "No", "Yes")
+  ) %>%
+  mutate(
+    review_for_analysis = ifelse(!is.na(review_en), review_en, review),
+    review_for_analysis = str_remove_all(review_for_analysis, "[^[:alnum:][:punct:] ]")
+  ) %>%
+  mutate(
+    game_type = case_when(
+      str_to_lower(game_type) == "indie" ~ "Indie",
+      str_to_lower(game_type) == "aaa" ~ "AAA", 
+      TRUE ~ "other"
+    )
+  ) %>%
+    mutate(
+    playtime_cat = case_when(
+       playtime <= 15 ~ "Low (≤ 15 hrs)",
+       playtime > 15 & playtime <= 150 ~ "Med (15–150 hrs)", 
+       playtime > 150 & playtime <= 600 ~ "High (150–600 hrs)",
+       playtime > 600 ~ "Very High (> 600 hrs)"
+    ),
+    playtime_cat = factor(
+      playtime_cat,
+      levels = c("Low (≤ 15 hrs)", "Med (15–150 hrs)", "High (150–600 hrs)", 
+        "Very High (> 600 hrs)"),
+        ordered = T)
+  ) %>%
+  relocate(playtime_cat, .after = playtime) %>%
+  mutate(
+    playtime_subcat = case_when(
+      playtime < 1 ~ "< 1 hr", 
+      playtime >= 1 & playtime < 5 ~ "1–5 hrs",
+      playtime >= 5 & playtime < 15 ~ "5–15 hrs",
+      playtime >= 15 & playtime < 50 ~ "15–50 hrs",
+      playtime >= 50 & playtime < 150 ~ "50–150 hrs",
+      playtime >= 150 & playtime < 300 ~ "150–300 hrs",
+      playtime >= 300 & playtime < 600 ~ "300–600 hrs",
+      playtime >= 600 ~ "> 600 hrs"
+    ),
+    playtime_subcat = factor(
+      playtime_subcat,
+      levels = c("< 1 hr", "1–5 hrs", "5–15 hrs", "15–50 hrs", "50–150 hrs",
+                 "150–300 hrs", "300–600 hrs", "> 600 hrs"), 
+      ordered = TRUE)
+  ) %>%
+  relocate(playtime_subcat, .after = playtime_cat)
+
+```
+
+###Filtering Spam Reviews to Prepare for Sentiment Analysis
+
+*Issue:* Initial sentiment analysis revealed extreme outliers (e.g., scores of -3.1 on "Recommended" reviews). Inspection revealed "spam" reviews consisting of single words or phrases repeated hundreds of times (e.g.,"good good good..." or "for the cult for the cult for the cult...").
+*Solution:* First, I wrote my own filtering logic, but when it didn't capture all the instances of spam, I worked with Gemini 3 Pro to generated complex regex filtering to remove repetitive patterns before running the final sentiment scoring.
+
+```{r, eval = FALSE}
+
+# drop NAs, keep only reviews with >= 3 characters, drop reviews that are white space,
+# keep only reviews that contain at least one English letter
+all_game_reviews <- all_game_reviews %>%
+  filter(!is.na(review_for_analysis)) %>%
+  filter(nchar(review_for_analysis) >= 3) %>%
+  filter(str_trim(review_for_analysis) != "") %>% 
+  filter(str_detect(review_for_analysis, "[a-zA-Z]")) 
+
+# the regex in this code was generated by Gemini 3 Pro 
+all_game_reviews_scored <- all_game_reviews_scored %>%
+  # regex looks for a word boundary, a word, then that same word repeated 3 times
+  filter(!str_detect(tolower(review_for_analysis), "(\\b\\w+\\b)([\\s[:punct:]]+\\1){2,}")) %>%
+  # regex looks for a phrase of text (approx 5+ chars) that repeats 3 times in a row
+  filter(!str_detect(tolower(review_for_analysis), "(\\b.{5,}?\\b)([\\s[:punct:]]+\\1){2,}"))
+
+```
+
+These trials didn't happen in this exact order, if you want a closer look at when I ran into issues and
+my reasoning in coming up with solutions, you can go to `data_sampling_and_tidying.html/.Rmd`,
+`data_exploration.html/.Rmd`, and `sentiment_analysis.html/.Rmd`. 
+
+## Data Exploration and Visualization
+
+With a tidy, translated, and spam-filtered dataset and new variables of interest, I was able to now explore the research questions.
+
+### Descriptive Statistics
+
+I started with checking the distribution of review counts per game.
+
+```{r}
+
+# use favstats from mosaic for the 5 number summary + missing data count
+review_counts_summary <- favstats(all_game_reviews$total_reviews)
+review_counts_summary
+
+```
+
+#### Recommendation Status
+Then, looked into the overall balance between Recommended and Not Recommended reviews. 
+
+```{r}
+
+rec_counts <- all_game_reviews %>%
+  group_by(recommend) %>%
+  summarise(
+    count = n()
+  ) %>%
+  mutate(
+    percent = round(100 * count / sum(count), 1)
+  )
+
+rec_counts
+
+```
+
+#### Indie v. AAA
+Then, looked at the split between independently owned and AAA studios in the sample. 
+
+```{r}
+
+indie_v_aaa <- all_game_reviews %>%
+  group_by(game_type) %>%
+  summarise(titles = n_distinct(game_id))
+
+indie_v_aaa 
+
+```
+
+In the sample of 188 popular Steam titles, the split between 113 Indie and 75 AAA titles stands out. Even though big studios (AAA) dominate the marketing we see for games, independently owned studios (Indie) clearly have a huge presence in the actual distribution of what games are on Steam.
+
+#### Early Access v. Recommendation Status by Game Type
+
+For the earlier examples, I chose tables since there was not much information to display besides raw numbers. To visualize the Early Access landscape though, I chose a side-by-side bar chart that showcased the proportion of Recommended and Not Recommended reviews, and faceted by game type since it would accurately capture all of the variables I was interested in exploring. 
+
+```{r}
+
+rec_by_early <- all_game_reviews %>%
+  group_by(game_type, early_access, recommend) %>%
+  summarise(reviews = n(), .groups = "drop")
+
+ggplot(rec_by_early, aes(x = early_access, y = reviews, fill = recommend)) +
+  geom_col(color = "black", position = "fill") +
+  facet_wrap(~game_type) + 
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Early Access Status",
+    x = "Early Access?",
+    y = "Number of Reviews",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+```
+
+Early Access play tests harm AAA titles more often than Indie titles in this sample, with major studios receiving about double the "Not Recommended" reviews when compared to independently owned studios.
+
+#### Playtime v. Reccomendation Status
+
+Determining how Playtime affected recommendations was an iterative process involving several failed attempts at visualization.
+
+Attempt 1 (No categories): I initially tried plotting raw playtime against recommendation status. This failed because the outliers (players with thousands of hours) compressed the majority of the data (players with <20 hours) into empty box plots.
+
+```{r}
+
+rec_by_playtime_plot <- ggplot(all_game_reviews, aes(x = recommend, y = playtime, fill = recommend)) +
+  geom_boxplot(color = "black", alpha = 0.6) +
+  facet_wrap(~game_type) +
+  labs(
+    title = "Playtime Distribution by Recommendation and Game Type",
+    x = "Recommendation",
+    y = "Playtime (hours)",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_playtime_plot
+
+```
+
+Attempt 2 (4-Bin Category): I then tried binning players into 4 broad categories (Low, Med, High, Very High). It was a little better but, this was still too compressed to show granular trends. You can see the mutation in `Data Type Conversions and New Variables`. 
+
+```{r}
+
+rec_by_playtime_cat_plot <- ggplot(all_game_reviews, aes(x = recommend, y = playtime, fill = recommend)) +
+  geom_boxplot(color = "black", alpha = 0.6) +
+  facet_wrap(~playtime_cat) +
+  labs(
+    title = "Playtime Distribution by Recommendation",
+    x = "Recommendation",
+    y = "Playtime (hours)",
+    fill = "Recommendation"
+  ) +
+ fav_theme()
+
+rec_by_playtime_cat_plot
+
+```
+
+Attempt 3 (Successful 8-Bin Category): Finally, I divided players into 8 specific buckets ranging from "< 1 hr" to "> 600 hrs". The pattern that emerged is subtly U-shaped: the extreme ends of the playtime spectrum mirror each other. You can also see this mutation in `Data Type Conversions and New Variables`. 
+
+```{r}
+
+playtime_order <- c("< 1 hr", "1–5 hrs", "5–15 hrs", "15–50 hrs", 
+                    "50–150 hrs", "150–300 hrs", "300–600 hrs", "> 600 hrs")
+
+game_reviews <- all_game_reviews %>%
+  mutate(playtime_subcat = factor(playtime_subcat, levels = playtime_order)) # I learned a lesson about working out of .Rmd instead of R scripts with this, please ask me about. 
+
+rec_by_playtime_subcat_plot <- ggplot(all_game_reviews, aes( x = playtime_subcat, fill = recommend)) +
+  geom_bar(position = "fill", color = "black") +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Playtime Category",
+    x = "Playtime Subcategory",
+    y = "Percentage of Reviews",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_playtime_subcat_plot
+
+```
+
+The < 1 hour group has the highest negativity (refunds/technical issues). The mid-range (5–150 hrs) is the "Honeymoon" phase. Then, the 300–600 hour group sees an increase in negative reviews, probaly due to burnout, end-game criticism, or not well received late game changes. This increase stood out to me, because if I were to condense the 300-600 and >600 hr bins into one it would be nearly equal to the <1 hour bin. 
+
+### Sentiment Analysis
+
+Moving past the simple Yes/No recommendation status and looking into the review text itself, there was one thing that stood out immeadiately. 
+
+```{r}
+
+sentiment_plot <- ggplot(all_game_reviews_scored_v2, aes(x = ave_sentiment)) +
+   geom_histogram(binwidth = .08, color = "black", fill = "coral") +
+   labs(
+     title = "Distribution of Sentiment Scores",
+     x = "Sentiment Score",
+     y = "Number of Reviews"
+   ) +
+   bg_theme()
+ 
+sentiment_plot
+
+```
+
+About a fifth of Steam reviewers treat the text box as a place for neutral commentary with no emotional tone. Their actual opinion lives entirely in the thumbs-up/thumbs-down system.
+
+#### Looking for the Polarity
+After isolating the non-neutral reviews, we see that when reviewers do express sentiment, it skews positive.
+
+```{r}
+
+non_neutral_reviews <- all_game_reviews_scored %>% 
+  filter(ave_sentiment != 0) 
+
+ggplot(non_neutral_reviews, aes(x = ave_sentiment, y = "")) +
+  geom_jitter(alpha = 0.2, color = "cornflowerblue") +
+  scale_x_continuous(breaks = seq(-2, 2, by = 1)) +
+  labs(
+    title = "Distribution of Sentiment Scores (Non_Neutral)",
+    x = "Sentiment Score",
+    y = ""
+  ) +
+  bg_theme() + 
+  theme(
+    axis.line.y = element_blank(),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank()
+  )
+
+```
+
+#### Sentiment vs. Recommendation
+
+Recommendation status behaves as expected, but the large overlap demonstrates that sentiment analysis alone cannot reliably predict a user’s final verdict.
+
+```{r}
+
+ggplot(non_neutral_reviews, aes(x = ave_sentiment, fill = recommend)) +
+  geom_density(alpha = 0.5) +
+  labs(
+    title = "Recommended vs. Not Recommended (Non Neutral)",
+    x = "Sentiment Score",
+    y = "Density",
+    fill = "Status"
+  ) +
+  scale_fill_manual(values = c("coral", "cornflowerblue")) +
+  bg_theme()
+
+```
+
+#### Sentiment by Language
+
+Language-based analysis indicates a mild hierarchy in translated sentiment.
+
+```{r}
+
+top_5_data_non_neutral <- all_game_reviews_scored_v2 %>%
+  filter(language == "en" | language == "ru" | language == "zh-cn" | language == "ko" | language == "de") %>%
+  filter(ave_sentiment != 0)
+
+ggplot(top_5_data_non_neutral, aes(x = language, y = ave_sentiment)) +
+  geom_boxplot(fill = "coral", outlier.alpha = 0.5) + 
+  labs(
+    title = "Sentiment by Language (Non-Neutral Only)",
+    x = "Language",
+    y = "Sentiment Score"
+  ) +
+  bg_theme()
+
+```
+
+German reviews skew most positive, while Simplified Chinese and Russian reviews trend lower. This could reflect cultural differences but might also reflect the loss of nuance in machine translation.
+
+#### Sentiment by Playtime
+
+Finally, arguably the more interesting, we can turn our focus to the Playtime Categories. 
+
+```{r}
+
+my_palette <- colorRampPalette(c("cornflowerblue", "coral"))(8)
+
+# re-apply factor ordering to the non-neutral dataset, sad separate .Rmd issue!
+non_neutral_reviews <- non_neutral_reviews %>%
+  mutate(playtime_subcat = factor(playtime_subcat, levels = playtime_order))
+
+ggplot(non_neutral_reviews, aes(x = playtime_subcat, y = ave_sentiment, fill = playtime_subcat)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  scale_y_continuous(breaks = seq(-2, 2)) +
+  labs(
+    title = "Sentiment Distribution by Playtime (Non-Neutral)",
+    x = "Playtime Category",
+    y = "Sentiment Score"
+  ) +
+  scale_fill_manual(values = my_palette) +
+  bg_theme() +
+  theme(axis.text.x = element_blank(),
+        axis.ticks.x = element_blank()) 
+
+```
+
+The sentiment trend mirrors the U-shape in recommendation rates. Early quitters and the 300–600 hour group show the lowest positivity. Interestingly, unlike the "Not Recommended" count, the >600 hour group sentiment rebounds to 0.18, suggesting that while these veterans might vote "Not Recommended" (due to a specific update), their actual language remains emotionally invested and generally positive.
+
+## AI Usage 
+In interest of transparency, I want to clearly lay out the how following AI tools and large language models (LLMs) were utilized during the data preparation and cleaning phases of this project.
+
+### Gemini 2.5 Flash (Google)
+* Data Classification (Section 3.1): Used to classify 200 game studios as "Indie" or "AAA" based on their development history, as Steam user tags were found to be unreliable.
+* Code Generation (Section 3.2): Used to generate the R script for file path matching. This allowed for the efficient selection and joining of specific CSV files from the large raw dataset (23,000 files), which exceeded local hardware capabilities for a full join.
+
+### Gemini 3 Pro (Google)
+* Regular Expression Generation (Section 3.5): Used to generate complex regex patterns to identify and filter repetitive "spam" reviews (e.g., repeating a single phrase 50+ times) that were skewing sentiment analysis scores.
+
+### DeepL API
+* Translation (Section 3.3): Used to translate 5,723 non-English reviews into English. This tool was selected after local open-source LLMs failed to process the volume and slang nuances of the dataset.
+
+### Local LLMs (Various)
+* Feasibility Testing (Section 3.3): Attempted for translation tasks but were abandoned due to hardware crashes and slow processing speeds, motivating the switch to the DeepL API.

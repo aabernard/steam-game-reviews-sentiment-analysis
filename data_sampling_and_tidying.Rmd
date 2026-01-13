@@ -1,0 +1,303 @@
+---
+title: "Sampling and Data Tidying"
+author: "Alyssa Bernard"
+date: "2025-10-21"
+output: 
+  html_document: 
+    theme: cosmo
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+library(readr)
+library(lubridate)
+
+game_metadata_df <- read_csv("game_metadata.csv")
+
+```
+
+So I know R markdown is best used for communication, but I also like to use it to
+organize my thoughts in one place. I've been working out of this same document since 
+10-21-2025, it's really helped me to keep my plan in order. I'll make a prettier 
+final report, of course, with less of the "unprofessional" diatribes you see in here. 
+
+Think of this a glimpse into my reasoning as I've been working through this. 
+
+## Plan:
+
+The **original idea of using the "indie" tag to denote indie vs. AAA**
+will not work, because:
+
+-   random people put tags, they're **not vetted by Steam or**
+    **developers**
+-   some **indie games are not tagged as indie**, so the binary of indie or
+    not based on that would mark some independently developed games as
+    AAA
+
+So instead, we're going to:
+
+1.  **Sample 200 games with over 50,000 reviews** from
+    `game_metadata_df`
+
+2.  **Add a column for `game_type`, `developer`, and `publisher`** to
+    `game_metadata_df`, use Gemini to label each game type (indie or
+    AAA) by game studio *(if dev is independently\
+    owned == indie game)*
+
+3.  Then, we need to **join all 200 review .csvs into one big data**
+    **set**, sample 55 reviews from each game *(resulting in a dataset with
+    10,340 rows of reviews)* and join all of the meta data into that
+    smaller dataset. And then we have a data set where we can:
+
+     a. look at the overall distribution of the sample to answer:
+
+    i.  how many positive and negative reviews are there in the dataset?
+    ii. how many languages are present? - This will be done between 10-31 and 1-3
+    iii.top five games with most reviews? how many are indie and how
+        many are AAA?
+    iv. bottom five games with least reviews? how many are indie and how
+        many are AAA? b. see how many games in the sample are indie vs.
+        AAA c. see how sentiment differs by indie and AAA d.
+        keyword/theme analysis between indie and AAA (maybe) f.
+        sentiment by genre (with indie and AAA as one group, or as
+        another facet) g. keyword/theme analysis by genre (with indie
+        and AAA as one group, or as another facet) h. how does sentiment
+        change by language? (for top 5 indies and top 5 AAAs) i. how
+        does keyword/theme change by language? (for top 5 indies and top
+        5 AAAs)
+
+## Sampling
+
+We'll start by seeing how many of the 23,000 games have over 50,000 total reviews. 
+
+```{r Filtering for 50,000 reviews}
+
+# filter metadata for games with < 50,000 reviews
+high_volume_gr_50 <- game_metadata_df %>%
+  filter(total_reviews >= 50000)
+
+# see how many met our criteria
+available_gr_50 <- nrow(high_volume_gr_50)
+available_gr_50
+
+```
+
+Within the threshold of games with over 50,000 reviews, we only have 148
+games. Going to expand the threshold to over 30,000 and see what
+happens there.
+
+```{r Filtering for 30,000 Reviews}
+
+# filter metadata for games with < 30,000 reviews
+high_volume_gr_30 <- game_metadata_df %>%
+  filter(total_reviews >= 30000)
+
+# see how many met our criteria
+available_gr_30 <- nrow(high_volume_gr_30)
+available_gr_30
+
+```
+
+So this gives us about 100 more games, from here we can sample 200 games
+to build the final data set.
+
+```{r Sampling 200 Games}
+
+# sample 200 games from the games with over 30,000 reviews, add empty column for game type
+set.seed(13)
+
+sampled_200_games <- high_volume_gr_30 %>%
+  sample_n(size = 200) %>%
+  mutate(
+    game_type = NA 
+  )
+
+
+
+```
+
+Now we have a data frame with 200 games and their metadata, with total reviews ranging from
+30,106 to 961,805 at the time of scraping. The reviews in the .csv will
+not always match the number of total reviews, since the scraper created
+by Hisham Abdelqader for "Using Generative AI to Uncover What Drives
+Player Enjoyment in PC and VR Games' (2025) sampled reviews to build the
+data set we are sampling from (see Abdelqader, 2025, p.6 for more info).
+After we export this as a .csv to edit externally, we can prompt Gemini
+2.5 Flash to fill in the game_type column with indie or AAA (prompt in
+\`gemini_game_type_prompt.txt\`.
+
+```{r Marking for Indie vs. AAA}
+
+# turn sample data frame into a .csv 
+# write_csv(sampled_200_games, "sampled_200_games_for_gametype_lookup.csv")
+
+# import data after Gemini is done marking game type, edited in Google sheets
+games <- read_csv("sampled_200_gametype_marked.csv", show_col_types = F)
+
+```
+
+## Data Join!
+
+Now we want to make one data frame that compiles all 200 sampled game's
+metadata into one place
+
+```{r Making a Metadata Dataframe, eval = FALSE}
+
+# set path to the folder with all 23,000 game reviews
+review_dir <- "Game Reviews"
+
+# create a character vector full of the file names in review_dir
+list_review_files <- list.files(
+  path = review_dir,
+  full.names = T
+)
+
+# extracts game_ids from the smaller sample data into a character vector
+sampled_game_ids <- as.character(games$game_id)
+
+# sampled_game_ids
+
+# I used Gemini 2.5 Flash to generate this part of the code
+sampled_review_files <- list_review_files[
+  # apply a function to every file path to check if its game_id was sampled
+  sapply(list_review_files, function(file_path) {
+    # extract the full file name
+    file_name <- basename(file_path)
+    # extract the game_id by splitting the vector at _ and taking the first element
+    game_id_from_file <- strsplit(file_name, "_")[[1]][1]
+    
+    # check if this game_id is in our sampled 200
+    return(game_id_from_file %in% sampled_game_ids)
+  })
+]
+
+# print the total number of files that were successfully matched between review_dir and sampled_game_ids
+# length(sampled_review_files)
+```
+
+Hmmmm, we're missing 12 games. This is probably because they were apart
+of the researcher's Meta Store scraping, but still included in the Games
+Metadata .json. I am going to be okay with the sample size of 188, maybe
+we can scale up to more games in the future.
+
+Moving onto turning the 188 separate .csvs into one big data frame. For this
+I used a for loop (found at `game_review_combine_forloop.R`) to go through each of
+the 188 .csvs and join the data into one place, and then wrote it to a .csv for
+easy retrieval. 
+
+It made a HUGE file, 2.7 GBs of about 9,000,000 game reviews. It took ten 
+minutes for the loop to run, I have yet to learn vectorized methods for what I
+was tryingto achieve, but maybe I should explore them if I am going to scale up 
+and analyze more reviews. Even reading the data in takes ages. So we are 
+going to sample further (55 reviews for each of the 188 games) to make the data 
+workable at my scale. 
+
+```{r Sampling 55 Reviews Per Game, eval = FALSE}
+
+# read in the nine million reviews
+BIG_game_review_data <- read_csv("game_reviews_188.csv", show_col_types = FALSE)
+
+# take a sample of 55 for each of the 188 games in the dataset
+small_game_review_data <- BIG_game_review_data %>%
+  group_by(game_id) %>%
+  sample_n(size = 55) %>%
+  ungroup()
+
+# confirm row count, should be 10,340... hope and pray
+nrow(small_game_review_data)
+
+```
+Great! It worked. Going to write it to a .csv for easy retrieval later. 
+
+```{r Make a new .csv}
+
+# write_csv(small_game_review_data, "game_reviews_small.csv")
+
+```
+
+Now we need to join the game meta data to the smaller sample of reviews. 
+
+```{r Join Metadata and Review Data}
+
+small_game_review_data <- read_csv("game_reviews_small.csv")
+
+# join metadata and review data together by game id
+games_joined <- small_game_review_data %>% left_join(
+  games, by = "game_id"
+)
+```
+
+Okay, I was totally expecting something to go wrong. But we're good! Again, going to write to a csv for later. Then we can do some data exploration. 
+
+```{r Make another .csv}
+
+ write_csv(games_joined, "game_reviews_17_var.csv")
+
+```
+
+## Data Exploration, Data Tidying (as needed)
+
+The main goal of this section is to explore the data we now have on hand, and tidy up data types as we come across issues. 
+
+```{r Explore Data Structure}
+
+game_reviews <- read_csv("game_reviews_17_var.csv")
+
+head(game_reviews)
+tail(game_reviews)
+
+str(game_reviews)
+
+```
+
+Based on the return of the read_csv we need to: 
+  - convert `post_date` to a date object
+  - convert `release_date` to a date object
+
+Based on the head of the data, I'm noticing I would like to restructure the order 
+of data appearance so that `game_id` and other metadata are the first columns in 
+the dataset, as opposed to the reviews. I think it came out this way because I 
+chose to do a left_join, but seems like an easy fix after a quick Google search. 
+
+And I think that's it. 
+
+```{r Convert Data Types}
+
+# convert post_date to date object
+game_reviews <- game_reviews %>% 
+  mutate(
+  post_date = parse_date_time(
+  post_date, orders = "mdy")
+  )
+
+# convert release_date to date object
+game_reviews <- game_reviews %>%
+  mutate(
+    release_date = parse_date_time(
+      release_date, orders = "mdy"
+    )
+  )
+
+```
+
+Now to restructure the data:
+
+```{r Restructure Data Format}
+
+# use relocate() to move the columns I want to around
+metadata <- c("game_id", "name", "positive", "negative", "total_reviews", 
+              "release_date", "genres", "game_type", "publisher", "developer")
+
+games_reviews <- game_reviews %>%
+  relocate(all_of(metadata), .before = user) 
+
+# write_csv(game_reviews, "game_reviews_17_var.csv")
+
+```
+
+Everything went to plan, now we can explore the data, you can find that in `data_exploration.rmd`

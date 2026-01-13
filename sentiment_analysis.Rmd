@@ -1,0 +1,646 @@
+---
+title: "Sentiment"
+author: "Alyssa Bernard"
+date: "2025-11-14"
+output: 
+  html_document: 
+    theme: cosmo
+    code_folding: hide
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(mosaic)
+library(sentimentr)
+
+game_reviews <- read_csv("game_reviews_20_var.csv")
+short_reviews <- read_csv("short_reviews_translated.csv")
+long_reviews <- read_csv("223_long.csv")
+all_reviews_labeled <- read_csv("reviews_labeled.csv")
+
+bg_theme <- function() {
+ list( 
+    theme(
+      panel.background = element_rect(fill = "grey90", color = "black", linewidth = 1),
+      panel.grid.major = element_line(color = "grey40"),
+      panel.grid.minor = element_line(color = "grey70", linetype = "dashed"),
+      plot.background = element_rect(fill = "white"),
+      plot.title = element_text(size = rel(1.5), face = "bold"),
+      axis.title = element_text(face = "bold")
+    )
+  )
+}
+
+non_english_reviews <- all_reviews_labeled %>%
+  filter(language != "en") %>%
+  count()
+
+```
+
+## Translation Workflow by Alyssa A. Bernard & Seamus D. Jackson 
+
+Before we could translate the reviews in this dataset from their original language to English, we used 
+the NLP Python library `langdetect` to classify the languages present in the dataset. We created a new dataset 
+where there were only non-English reviews to save computing resources. 
+
+Then, we turned to LM Studio to translate the non-English reviews to English, but we ran into limitations 
+with local hardware specifically with the longer reviews bogging down translation speeds and in some cases
+causing crashes.
+
+Our solution to this was to outsource the computational resources, so we found `DeepL` which allows 500,000 
+characters of translation. Between two free trial accounts, we were able to translate 5723 of the 6288 non-English reviews.
+That covered 168 of the 188 games in the original dataset. 
+
+The translation between both of our accounts resulted in two datasets that will need to be joined with each other and the English reviews, then
+tidied before sentiment analysis can happen. While the limitations introduced by local hardware 
+bottlenecking do introduce sampling bias, once English reviews are joined back into the dataset we still have a 
+large, representative sample. 
+
+## Data Join & Data Tidy by A. A. Bernard
+
+```{r}
+
+# join short reviews and long reviews together
+game_reviews_translated <- bind_rows(short_reviews, long_reviews)
+
+# denote metadata
+metadata <- c("game_id", "name", "positive", "negative", "total_reviews", "release_date", "genres", "game_type", "publisher", "developer", "recommend", "early_access", "early_access_review")
+
+# join new translated data with data containing english reviews
+data_to_add <- game_reviews_translated %>%
+  select(user, playtime, post_date, review_en, length) # made data_to_add to avoid x. and y. duplicates in columns
+
+all_game_reviews <- all_reviews_labeled %>%
+  left_join(
+    data_to_add,
+    by = c("user", "playtime", "post_date")
+  ) 
+
+# reorganize the data
+all_game_reviews <- all_game_reviews %>%
+  select(-"...1") %>%
+  mutate(
+    early_access = ifelse(is.na(early_access_review), "No", "Yes")
+  ) %>%
+  relocate(all_of(metadata), .before = user) %>%
+  relocate(language, .after = review) %>%
+  relocate(length, .after = language) %>%
+  relocate(review_en, .after = length) %>%
+  mutate(
+    review_for_analysis = ifelse(!is.na(review_en), review_en, review),
+    review_for_analysis = str_remove_all(review_for_analysis, "[^[:alnum:][:punct:] ]")
+  ) %>%
+  mutate(
+    game_type = case_when(
+      str_to_lower(game_type) == "indie" ~ "Indie",
+      str_to_lower(game_type) == "aaa" ~ "AAA", 
+      TRUE ~ "other"
+    )
+  )
+
+write_csv(all_game_reviews, "all_game_reviews_translated.csv")
+
+```
+
+
+### How many reviews do we have left? 
+
+```{r}
+
+nrow(all_game_reviews)
+
+```
+
+Hmmmmm so this means we still need to drop the non-English reviews from `reviews_for_analysis` column. 
+
+```{r}
+
+# filter the dataset to keep only english and translated reviews
+all_game_reviews_1 <- all_game_reviews %>%
+  filter(language == "en" | !is.na(review_en))
+
+# see how many reviews there are overall
+nrow(all_game_reviews_1)
+
+write_csv(all_game_reviews_1, "en_translated_reviews.csv")
+
+```
+
+Better, now we can see that we lost about 1500 reviews due to rate limiting with `DeepL`, but still have a large sample of reviews to analyse. 
+
+A closer look tells me I also need to filter out ASCII and Emoji reviews, and also some places where it seems like `DeepL` failed to translate or my previous code failed to drop un-translated reviews. Going to add one more step for filtering out unnecessary data. 
+
+```{r}
+
+# drop NAs, keep only reviews with >= 3 characters, drop reviews that are white space, keep only reviews that contain at least one English letter
+all_game_reviews <- all_game_reviews_1 %>%
+  filter(!is.na(review_for_analysis)) %>%
+  filter(nchar(review_for_analysis) >= 3) %>%
+  filter(str_trim(review_for_analysis) != "") %>% 
+  filter(str_detect(review_for_analysis, "[a-zA-Z]")) 
+
+nrow(all_game_reviews)
+
+```
+
+After all of that, we are left with about 89% of the original data set. There are still a handful of reviews with a mix of Korean, Chinese, Japanese, and English characters but I am confident `sentimentr` will be able to handle them since it will just perform the sentiment analysis on the English words. 
+
+## Sentiment Overall
+
+Now that we have a tidy dataset, we can FINALLY perform the actual sentiment analysis. We will use the `sentimentr` package, which I chose over `tidytext` because it accounts for valence shifters: words like "not", "hardly", or "very" that can flip or amplify the sentiment of a sentence.
+
+It's important to note, `sentimentr` does not output a sentiment score between -1 and 1, because of the way it accounts for valance shifters. Unlike 
+other packages and models that assign -1 for negative, 0 for neutral, and 1 for positive, sentimentr attempts to account for the context of the sentence using: 
+
+- Amplifiers: Words like "very," "really," or "absolutely" act as multipliers. The phrase "good game" might score a 0.5, but "incredibly good game" might score a higher because of the amplification.
+- Negators: Words like "not" or "never" flip the sign. "Not fun" becomes negative, whereas a simple lexicon approach might see "fun" and incorrectly rate it positive.
+
+We can start sentiment analysis by breaking the reviews down into sentences and then calculating an average sentiment score for each review.
+
+```{r}
+
+# get sentences from review_for_analysis
+review_sentences <- get_sentences(all_game_reviews$review_for_analysis)
+
+# calculate sentiment scores by review, this aggregates the sentence-level 
+# scores back into a single score per review
+sentiment_scores <- sentiment_by(review_sentences)
+
+# add sentiment scores back onto our main data frame
+all_game_reviews_scored <- bind_cols(all_game_reviews, sentiment_scores)
+
+# write_csv(all_game_reviews_scored, "game_reviews_sentiment.csv")
+```
+
+```{r}
+
+favstats(~ave_sentiment, data = all_game_reviews_scored)
+
+```
+
+The summary statistics reveal that the overall sentiment of our data set is moderately positive. The mean sentiment score is 0.161,
+and the median is 0.124. Since both values are above zero, the average reviewer in our sample tends to use more positive language than negative.
+The fact that the mean is slightly higher than the median suggests a right skew, meaning there are some extremely enthusiastic reviews pulling the average up.
+
+The data also shows a pretty significant neutral floor. The First Quartile (Q1) is exactly 0.0, which tells us that at least 25% of the reviews are completely neutral. This makes sense in the context of gaming reviews, where users often leave short, factual statements (e.g., 
+"Runs well on Steam Deck").
+
+We also see a wide range of opinions in the data. The scores stretch from a minimum of -3.06 to a maximum of 3.28. Given that standard sentiment usually hovers between -1 and 1, these extreme values indicate that our dataset captures some very intense feelings—from players who absolutely hated their experience to those who found it perfect.
+
+```{r}
+sentiment_plot <- ggplot(all_game_reviews_scored, aes(x = ave_sentiment)) +
+   geom_histogram(binwidth = .08, color = "black", fill = "coral") +
+   labs(
+     title = "Distribution of Sentiment Scores",
+     x = "Sentiment Score",
+     y = "Number of Reviews"
+   ) +
+   bg_theme()
+ 
+sentiment_plot
+```
+
+The distribution tells a slightly different story from what we see in the summary statistics, notice the huge spike at zero accounting for about 20 percent of the data. This means (in combination with Q1 being 0), at least 25 percent of reviewers feel neutral about their game, not positive or negative. The large amount of observations at 0 also flattens the data and we cannot see the outliers at the extreme ends of the spectrum. 
+
+```{r}
+
+# create non-neutral review variable
+non_neutral_reviews <- all_game_reviews_scored %>% 
+  filter(ave_sentiment != 0) 
+
+# plot the data without neutral review spike, tried a histogram, still too condensed, tried a boxplot, also too condensed, so jitterplot feels like the right solution
+ggplot(non_neutral_reviews, aes(x = ave_sentiment, y = "")) +
+  geom_jitter(alpha = 0.2, color = "cornflowerblue") +
+  scale_x_continuous(breaks = seq(-3, 3, by = 1)) +
+  labs(
+    title = "Distribution of Sentiment Scores",
+    x = "Sentiment Score",
+    y = ""
+  ) +
+  bg_theme() + 
+  theme(
+    axis.line.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank(),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank()
+  )
+
+```
+
+```{r}
+
+# find which review is the -3 on the jitter plot 
+really_bad <- all_game_reviews_scored %>%
+  select(name, recommend, ave_sentiment, review_for_analysis) %>%
+  filter(ave_sentiment <= -2)
+
+really_bad
+
+```
+
+This outlier review for Cult of the Lamb received a score of -3.1 despite being a 'Recommended' review... It appears to be a 'spam' review consisting of repeated words. Because `sentimentr` aggregates sentiment across the length of the text, the repetition of even slightly negatively coded words (maybe, like 'cult') can artificially inflate the negative score. This might suggest a need for a final cleaning step to remove 'spam' reviews with low unique-word-counts, first I want to see if this is also a pattern with the positive outliers.
+
+```{r}
+
+# find which reviews are the +3 on the jitter plot 
+really_good <- all_game_reviews_scored %>%
+  select(name, recommend, ave_sentiment, review_for_analysis) %>%
+  filter(ave_sentiment >= 2)
+
+really_good
+
+```
+It's the same kind of repeating the same words over and over for the positive outliers too. Interesting case of the Not Recommended Cyberpunk 2077 review being given a positive sentiment score, but the review is obviously negative. So how do we go about filtering out the spam? 
+
+```{r}
+
+# the regex in this code was generated by Gemini 3 Pro 
+all_game_reviews_scored_v2 <- all_game_reviews_scored %>%
+  # regex looks for a word boundary, a word, then that same word repeated 3 times
+  filter(!str_detect(tolower(review_for_analysis), "(\\b\\w+\\b)([\\s[:punct:]]+\\1){2,}")) %>%
+  # regex looks for a phrase of text (approx 5+ chars) that repeats 3 times in a row
+  filter(!str_detect(tolower(review_for_analysis), "(\\b.{5,}?\\b)([\\s[:punct:]]+\\1){2,}"))
+
+write_csv(all_game_reviews_scored_v2, "game_reviews_sentiment_no_spam.csv")
+
+```
+
+Now with spammy reviews gone, I want to look at the same things we explored before removing them. 
+
+```{r}
+
+favstats(~ave_sentiment, data = all_game_reviews_scored_v2)
+
+```
+
+After filtering for repetitive spam, the summary statistics present a more reliable view of player sentiment. The range of average sentiment tightened significantly (Min: -1.86, Max: 1.95), meaning the artificial extremes caused by keyword repetition was eliminated by filtering them out.
+
+It is important to note that while we filtered out repetitive spam (e.g., repeating the word 'good' four times), we retained short reviews containing multiple amplifiers (e.g., 'very, very good').
+
+While both appear repetitive, the latter represents a distinct linguistic choice. The `sentimentr` package is designed to calculate 'valence shifters,' meaning it mathematically recognizes that multiple amplifiers signal a higher emotional intensity. Therefore, a short, highly amplified review is not 'noise,' but rather a valid data point representing an enthusiastic, albeit concise, user experience.
+
+Despite removing these outliers, the central tendency remains stable: the median sentiment is 0.125, and the mean is 0.160. This confirms that while spam reviews were present, they were not numerous enough to skew the overall average. The dataset retains a strong neutral floor, with the First Quartile (Q1) remaining at 0.0, reinforcing that a significant portion of reviews are purely factual or emotionless.
+
+``` {r}
+sentiment_plot <- ggplot(all_game_reviews_scored_v2, aes(x = ave_sentiment)) +
+   geom_histogram(binwidth = .08, color = "black", fill = "coral") +
+   labs(
+     title = "Distribution of Sentiment Scores",
+     x = "Sentiment Score",
+     y = "Number of Reviews"
+   ) +
+   bg_theme()
+ 
+sentiment_plot
+```
+
+There are still too many reviews clustered around zero for the histogram to say much except for that a lot of the reviews sit at a neutral tone. 
+
+``` {r}
+non_neutral_reviews_v2 <- all_game_reviews_scored_v2 %>% 
+  filter(ave_sentiment != 0) 
+
+# plot the data without neutral review spike and without spammy reviews
+ggplot(non_neutral_reviews_v2, aes(x = ave_sentiment, y = "")) +
+  geom_jitter(alpha = 0.2, color = "cornflowerblue") +
+  scale_x_continuous(breaks = seq(-2, 2, by = 1)) +
+  labs(
+    title = "Distribution of Sentiment Scores",
+    x = "Sentiment Score",
+    y = ""
+  ) +
+  bg_theme() + 
+  theme(
+    axis.line.y = element_blank(),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank(),
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank()
+  )
+
+```
+
+When neutral tones are excluded, the jitter plot visualizes the density of active sentiment. The concentration of data points is denser in the positive region (between 0.0 to 1.0), confirming the right-skew observed in the summary statistics. The range is now contained between -1.8 and +1.9, validating that the removal of repetitive spam successfully eliminated artificial outliers.
+
+The comparison between the histogram and the jitter plot highlights two characteristics of the community. First, there is a high 'neutral floor,' represented by the spike at zero, suggesting many users use reviews for utility rather than emotional expression.
+
+Second, when users in this sample do express emotion, it leans positive. The vertical 'banding' visible in the plot could represent common, short phrases (e.g., 'Good game') that result in identical sentiment scores across many different users.
+
+Curious about the reviews that are below -1.5 and above 1.5, I want to see if they are spammy. 
+
+```{r}
+
+really_good_reviews <- all_game_reviews_scored_v2 %>%
+  select(name, recommend, ave_sentiment, review_for_analysis) %>%
+  filter(ave_sentiment > 1.5) %>%
+  arrange(desc(ave_sentiment))
+
+really_good_reviews
+
+```
+The positive ceiling (+1.95) is populated not by long, detailed praise, but by short reviews stacked with amplifiers. This shows a characteristic of the `sentimentr` package: it rewards brevity and high-valence adjectives. A short sentence with zero neutral words seems to acheive a higher mathematical score than a nuanced, paragraph-long review.
+
+```{r}
+
+really_bad_reviews <- all_game_reviews_scored_v2 %>%
+  select(name, recommend, ave_sentiment, review_for_analysis) %>%
+  filter(ave_sentiment < -1.5) %>%
+  arrange(ave_sentiment)
+
+really_bad_reviews
+
+```
+
+The negative floor (-1.86) is represented by a review for For Honor containing repeated profanity. Unlike the previous spam outliers, this (at least to me) represents a genuine, high-intensity expression of frustration, and this is also supported by the Not Recommended status.
+
+## Sentiment by Recommendation Status
+```{r}
+favstats(ave_sentiment ~ recommend, data = non_neutral_reviews_v2)
+```
+
+As expected, Recommended reviews have a positive mean sentiment, where Not Recommended Reviews have a negative mean. However, the max/min values show us there is significant crossover. We have "Not Recommended" reviews with positive scores, and "Recommended" reviews with negative scores.
+
+```{r}
+
+ggplot(non_neutral_reviews_v2, aes(x = ave_sentiment, fill = recommend)) +
+  geom_density(alpha = 0.5) +
+  labs(
+    title = "Sentiment Density: Recommended vs. Not Recommended",
+    x = "Sentiment Score",
+    y = "Density",
+    fill = "Status"
+  ) +
+  scale_fill_manual(values = c("coral", "cornflowerblue")) +
+  bg_theme()
+
+```
+
+The "Not Recommended" distribution (coral) peaks sharply just below zero, rather than deep in negative territory. This implies that a large volume of "Not Recommended" verdicts are not fueled by anger (which would score closer to -1.0), but rather by apathy or specific, dispassionate criticisms (e.g., "Game crashes on startup").
+
+Conversely, the "Recommended" distribution (blue) is shifted positively, peaking around +0.25. The high degree of overlap (the purple region), in combination with the summary stats confirms that linguistic sentiment alone is often insufficient to predict a user's final verdict.
+
+## Sentiment by Indie v AAA
+
+Hypothesis: Indie games will have higher average sentiment because of passionate players playing mostly emotionally driven games. 
+
+```{r}
+
+favstats(ave_sentiment ~ game_type, data = all_game_reviews_scored_v2)
+
+```
+
+The mean sentiment for Indie games (0.181) is higher than for AAA games (0.129). This trend is even more pronounced in the median scores, where Indie games sits at 0.151, almost double the AAA median of 0.085. This indicates that while the average AAA review is barely positive, the average Indie review is more positive.
+
+AAA titles have a lower floor (Min: -1.86), suggesting they are more prone to extreme negative feedback or review bombing.
+
+Indie titles have a higher ceiling (Max: 1.95), reflecting the passionate, highly positive reception from niche audiences.
+
+Notably, the First Quartile (Q1) for AAA games is -0.03, whereas for Indie games it is 0.00. This means that at least 25% of AAA reviews are more negative when compared the bottom quartile of Indie reviews is merely neutral.
+
+```{r}
+
+# since we know zeros inflate this data, filter them out here
+non_neutral_comparison <- all_game_reviews_scored_v2 %>%
+  filter(ave_sentiment != 0)
+
+ggplot(non_neutral_comparison, aes(x = game_type, y = ave_sentiment, fill = game_type)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  coord_flip() +
+  labs(
+    title = "Sentiment Comparison: Indie vs. AAA",
+    x = "",
+    y = "Sentiment Score"
+  ) +
+  scale_fill_manual(values = c("coral", "cornflowerblue")) +
+  theme(legend.position = "none") +
+  bg_theme()
+
+ggplot(all_game_reviews_scored, aes(x = game_type, y = ave_sentiment, fill = game_type)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  coord_flip() +
+  labs(
+    title = "Sentiment Comparison: Indie vs. AAA",
+    x = "",
+    y = "Sentiment Score"
+  ) +
+  scale_fill_manual(values = c("coral", "cornflowerblue")) +
+  theme(legend.position = "none") +
+  bg_theme()
+
+```
+
+The boxplots here demonstrate that the sentiment difference between Indie and AAA titles is subtle rather than dramatic. The interquartile ranges (the boxes themselves) overlap significantly, suggesting that the typical player experience is comparable across both genres.
+
+However, the plot reveals a distinct difference in the tails. The AAA distribution extends further into the negative region, indicating that while the average quality is similar, AAA titles are more prone to extreme dissatisfaction compared to the tighter, more consistently positive distribution of Indie games.
+
+## Sentiment by Language
+
+```{r}
+total_languages <- n_distinct(all_game_reviews_scored_v2$language)
+
+total_languages
+```
+
+Given Steam's status as a global platform and the work that went into translating reviews from their native language to English, we investigated whether player sentiment varies across different linguistic demographics. Our dataset has 43 distinct languages in it, marked by `langdetect` in Python. 
+
+Hypothesis: the sentiment distributions will remain relatively uniform across language groups, despite cultural differences. Due to the use of `DeepL` for translation, I anticipate a 'normalization effect' where the machine translation algorithm strips away unique linguistic markers, idioms, and extreme emotive syntax, compressing distinct cultural sentiments into a standardized English sentiment range.
+
+
+```{r}
+
+top_languages <- all_game_reviews_scored_v2 %>%
+  count(language, sort = TRUE) %>%
+  slice_head(n = 5)
+
+print(top_languages)
+
+```
+
+The top five most common languages in our dataset are English, Simplified Chinese, Russian, Korean, and German. https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes 
+
+```{r}
+my_palette <- colorRampPalette(c("cornflowerblue", "coral"))(5)
+
+top_5_lang_data <- all_game_reviews_scored_v2 %>%
+  filter(language == "en" | language == "ru" | language == "zh-cn" | language == "ko" | language == "de")
+
+ggplot(top_5_lang_data, aes(x = language, y = ave_sentiment, fill = language)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  labs(
+    title = "Sentiment Distribution by Top 5 Languages",
+    x = "Language",
+    y = "Sentiment Score",
+  ) +
+  theme(legend.position = "none") +
+  scale_fill_manual(values = my_palette) +
+  bg_theme() 
+
+```
+
+So we need to filter out the zeros. 
+
+```{r}
+my_palette <- colorRampPalette(c("cornflowerblue", "coral"))(5)
+
+top_5_data_non_neutral <- all_game_reviews_scored_v2 %>%
+  filter(language == "en" | language == "ru" | language == "zh-cn" | language == "ko" | language == "de") %>%
+  filter(ave_sentiment != 0)
+
+ggplot(top_5_data_non_neutral, aes(x = language, y = ave_sentiment, fill = language)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  labs(
+    title = "Sentiment by Language (Non-Neutral Only)",
+    x = "Language",
+    y = "Sentiment Score"
+  ) +
+  bg_theme() +
+  scale_fill_manual(values = my_palette) +
+  theme(legend.position = "none")
+
+```
+
+This boxplot displays the sentiment distribution across the top five languages in the dataset (excluding neutral reviews). While the overall distributions remain remarkably consistent, likely due to the effect of machine translation, a subtle hierarchy emerges.
+
+Visually, German (de) reviews display the highest median sentiment, suggesting that positive German feedback translates into comparatively high-valence English. Conversely, Simplified Chinese (zh-cn) and Russian (ru) reviews cluster at the lower end of the positive spectrum. Let's see how the numbers hold up:
+
+```{r}
+
+language_stats <- top_5_data_non_neutral %>%
+  group_by(language) %>%
+  summarize(
+    count = n(),
+    mean_sentiment = mean(ave_sentiment),
+    median_sentiment = median(ave_sentiment),
+    sd_sentiment = sd(ave_sentiment)
+  ) %>%
+  arrange(desc(median_sentiment))
+
+language_stats
+
+```
+
+Confirms the hierarchy observed in the boxplots. German reviews exhibit the highest positive sentiment (Mean = 0.263), effectively doubling the average sentiment score of Simplified Chinese reviews (Mean = 0.127).
+
+Additionally, the Standard Deviation metrics reveal a difference in player consensus. English reviews show the lowest variance (SD = 0.32), suggesting a more consistent, moderate feedback style. In contrast, Korean reviews display the highest variance (SD = 0.45), maybe indicating a more polarized 'love-it-or-hate-it' response pattern within that demographic.
+
+## Sentiment by Playtime
+
+Hypothesis: positive correlation between playtime and sentiment, based on the assumption that users will not continue to engage with a game for hundreds of hours unless they enjoy it. also anticipate a "burnout effect" at extreme outliers, where players with thousands of hours may leave negative reviews due to passionate frustration with end-game changes or community management, despite their high engagement.
+
+```{r}
+
+all_game_reviews_scored_v2 <- all_game_reviews_scored_v2 %>%
+  mutate(
+    playtime_subcat = case_when(
+      playtime < 1 ~ "< 1 hr", 
+      playtime >= 1 & playtime < 5 ~ "1–5 hrs",
+      playtime >= 5 & playtime < 15 ~ "5–15 hrs",
+      playtime >= 15 & playtime < 50 ~ "15–50 hrs",
+      playtime >= 50 & playtime < 150 ~ "50–150 hrs",
+      playtime >= 150 & playtime < 300 ~ "150–300 hrs",
+      playtime >= 300 & playtime < 600 ~ "300–600 hrs",
+      playtime >= 600 ~ "> 600 hrs"
+    ),
+    playtime_subcat = factor(
+      playtime_subcat,
+      levels = c("< 1 hr", "1–5 hrs", "5–15 hrs", "15–50 hrs", "50–150 hrs",
+                 "150–300 hrs", "300–600 hrs", "> 600 hrs"), 
+      ordered = TRUE)
+  ) %>%
+  relocate(playtime_subcat, .after = playtime)
+
+```
+
+```{r}
+
+my_palette <- colorRampPalette(c("cornflowerblue", "coral"))(8)
+
+playtime_data_non_neutral <- all_game_reviews_scored_v2 %>%
+  filter(ave_sentiment != 0)
+
+ggplot(playtime_data_non_neutral, aes(x = playtime_subcat, y = ave_sentiment, fill = playtime_subcat)) +
+  geom_boxplot(outlier.alpha = 0.5) +
+  scale_y_continuous(breaks = seq(-2, 2)) +
+  labs(
+    title = "Sentiment Distribution by Playtime (Non-Neutral)",
+    x = "Playtime Category",
+    y = "Sentiment Score"
+  ) +
+  scale_fill_manual(values = my_palette) +
+  bg_theme() +
+  theme(axis.text.x = element_blank(),
+        axis.ticks.x = element_blank()) 
+
+```
+
+```{r}
+
+playtime_stats <- playtime_data_non_neutral %>%
+  group_by(playtime_subcat) %>%
+  summarize(
+    count = n(),
+    mean_sentiment = mean(ave_sentiment),
+    median_sentiment = median(ave_sentiment), 
+    sd_sentiment = sd(ave_sentiment)
+  ) 
+
+playtime_stats
+
+
+```
+
+Table reveals a non-linear relationship between playtime and sentiment. Early 
+sentiment is low (< 1 hr, Mean = 0.06), likely reflecting technical issues or 
+immediate disinterest leading to refunds. Sentiment rises steadily with
+engagement, reaching a 'honeymoon' peak between 15 and 150 hours (Mean ≈ 0.21).
+
+The data supports a 'burnout effect' among dedicated players. Sentiment 
+drops significantly in the 300–600 hour bracket (Mean = 0.13), suggesting that while
+these players are highly engaged, they are also the most critical of game mechanics 
+and updates. Interestingly, the most extreme veterans (> 600 hours) show a recovery
+in positive sentiment (Mean = 0.18), implying that players who surpass the burnout
+phase represent a core, resilient fan base.
+
+## Sentiment Discussion
+
+### Data Wrangling 
+A significant portion of this part of the project involved the cleaning of data again, this time regarding non-English reviews and "spam" content. The initial discovery of outlier reviews with scores of -3.1 and +3.0 revealed a distinct behavior in the Steam community: the use of repetition maybe to express intensity. By using regex filters to remove repetitive spam,the sentiment distribution range went from [-3.06, 3.28] to a more realistic [-1.86, 1.95]. This suggests that extreme outliers in user-generated content are often artifacts of user behavior rather than genuine linguistic sentiment.
+
+### "Neutral Floor" and Reviewer Behavior
+One of the most persistent features of the dataset was the high volume of neutral scores (0.0), comprising roughly 20% of the data. This shows a that a significant portion of Steam reviewers utilize the text box for utilitarian purposes—posting technical specs, simple statements, or other reviews that lack emotional polarity—relying on the binary "Recommended/Not Recommended" button to convey their actual verdict. This "neutral floor" flattens the dataset and shows the importance of separating neutral reviews when visualizing sentiment density.
+
+### Dissonance Between Score and Verdict
+When comparing sentiment scores against the user's "Recommended" or "Not Recommended" selection, there was a general alignment but a significant area of ambiguity. As visualized in the density plot, the two distributions overlap between scores of -0.2 and +0.2.
+
+The "Not Recommended" distribution (coral) peaked sharply just below zero, rather than deep in negative territory. This implies that a large volume of negative verdicts are not fueled by anger (which would score closer to -1.0), but rather by apathy or dispassionate criticisms.
+
+Conversely, the "Recommended" distribution (blue) is shifted positively, peaking around +0.25. The high degree of overlap (the purple region) confirms that linguistic sentiment alone is often insufficient to predict a user's final verdict.
+
+### Genre Expectations: Indie vs. AAA
+The comparison between Indie and AAA titles supported the hypothesis that Indie games foster higher sentiment (Mean = 0.181) compared to AAA titles (Mean = 0.129). While the interquartile ranges overlapped, the tails of the distributions told the a more nuanced. AAA games exhibited a significantly lower sentiment floor, and Indie games showed a higher ceiling.
+
+### Linguistic Nuances and Translation Bias
+Our analysis of language offered a glimpse into cultural differences, with German reviews scoring the highest average sentiment (0.263) and Simplified Chinese/Russian scoring lowest. However, these results should be viewed through the lens of translation methodology. Because we utilized machine translation `(DeepL)` to convert all reviews to English prior to analysis, there could be lost nuance from the native language. German syntax may naturally trigger higher valence scores in `sentimentr` than the syntax found in Russian or Korean gaming communities (though I am unsure how to confirm this). While the hierarchy of sentiment is visible, it may represent a difference in translation output as much as a difference in player satisfaction.
+
+### The Playtime Curve 
+Perhaps the most compelling finding is the non-linear relationship between playtime and sentiment. The data suggests a life cycle of a player:
+
+- The Red Flag (< 1 hr): Low sentiment, likely representing technical issues or immediate refunds.
+
+- The Honeymoon (15–150 hrs): Peak sentiment, where engagement and enjoyment are aligned.
+
+- The Burnout (300–600 hrs): A significant dip in sentiment. These players are deeply engaged but highly critical, likely reacting to "end-game" mechanics or balance changes.
+
+- The Obsession (> 600 hrs): A recovery in sentiment, representing the core fanbase that remains loyal despite flaws.
+
+### Limitations and Future Work
+The primary limitation of this study was the reliance on machine translation, and local hardware bottlenecking. While `langdetect` and `DeepL` allowed us to retain over 5,000 non-English reviews, we lost approximately 1,000 reviews due to API rate limits. Machine translation, and any translation, inevitably loses cultural context of the native language.
+
+Future research would benefit from performing sentiment analysis within the native languages using localized lexicons before aggregating the scores, rather than translating the text itself. Additionally, exploring the "spammy" reviews  filtered out as a separate behavioral category could yield insights into how players use repetition as a form of protest or meme communication. Also, the exploration of ASCII art reviews could reveal another layer of communication. 

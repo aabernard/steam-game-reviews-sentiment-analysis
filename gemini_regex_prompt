@@ -1,0 +1,15 @@
+I have a dataframe called all_game_reviews_scored. I need to filter out (exclude) 
+spammy reviews based on the review_for_analysis column. Please write regex filters that remove rows where:
+
+A single word is repeated 3 or more times in a row.
+
+A phrase (approx 5+ characters) is repeated 3 or more times in a row.
+
+The regex must be robust enough to handle cases where the repetitions are separated by spaces OR punctuation.
+
+Please build off of this code, edit it as much as necessary:
+all_game_reviews_scored_v2 <- all_game_reviews_scored %>%
+  # regex looks for a word boundary, a word, then that same word repeated 3 times
+  filter(str_detect(str_tolower(review_for_analysis), "REGEX HERE")) %>%
+  # regex looks for a phrase of text (approx 5+ chars) that repeats 3 times in a row
+  filter(str_detect(str_tolower(review_for_analysis), "REGEX HERE"))

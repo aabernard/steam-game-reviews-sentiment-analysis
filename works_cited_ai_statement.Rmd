@@ -1,0 +1,49 @@
+---
+title: "Works Cited"
+author: "Alyssa Bernard"
+date: "2025-12-02"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Works Cited
+
+1littlecoder. (2020, April 15). *Sentiment analysis in R with {sentimentr} that handles negation and other valence shifters* [Video]. YouTube. https://www.youtube.com/watch?v=eQU8Zd1B9tM
+
+Abdelqader, H. (2025). *Steam games metadata and player reviews (2020–2024) (Version 2)* [Data set]. Mendeley Data. https://doi.org/10.17632/jxy85cr3th.2
+
+DeepL SE. (2025). *DeepL API* [Translation software]. https://www.deepl.com
+
+Google. (2025). *Gemini 2.5 Flash* [Large language model]. https://gemini.google.com
+
+Google. (2025). *Gemini 3 Pro* [Large language model]. https://gemini.google.com
+
+Grolemund, G., & Wickham, H. (2011). *Dates and times made easy with lubridate. Journal of Statistical Software*, 40(3), 1–25. https://www.jstatsoft.org/v40/i03/
+
+Pruim, R., Kaplan, D. T., & Horton, N. J. (2017). *The mosaic package: Helping students to 'think with data' using R.* The R Journal, 9(1), 77–102.
+
+Rinker, T. W. (2021). *sentimentr: Calculate text polarity sentiment (Version 2.9.0)* [Computer software]. GitHub. https://github.com/trinker/sentimentr
+
+Wickham, H., Averick, M., Bryan, J., Chang, W., McGowan, L. D., François, R., Grolemund, G., Hayes, A., Henry, L., Hester, J., Kuhn, M., Pedersen, T. L., Miller, E., Bache, S. M., Müller, K., Ooms, J., Robinson, D., Seidel, D. P., Spinu, V., . . . Yutani, H. (2019). *Welcome to the tidyverse.* Journal of Open Source Software, 4(43), 1686. https://doi.org/10.21105/joss.01686
+
+Xie, Y. (2025). *knitr: A general-purpose package for dynamic report generation in R* (Version 1.50) [Computer software]. https://yihui.org/knitr/
+  
+## AI Statement
+In interest of transparency, I want to clearly lay out the how following AI tools and large language models (LLMs) were utilized during the data preparation and cleaning phases of this project.
+
+### Gemini 2.5 Flash (Google)
+* Data Classification (Section 3.1): Used to classify 200 game studios as "Indie" or "AAA" based on their development history, as Steam user tags were found to be unreliable.
+* Code Generation (Section 3.2): Used to generate the R script for file path matching. This allowed for the efficient selection and joining of specific CSV files from the large raw dataset (23,000 files), which exceeded local hardware capabilities for a full join.
+
+### Gemini 3 Pro (Google)
+* Regular Expression Generation (Section 3.5): Used to generate complex regex patterns to identify and filter repetitive "spam" reviews (e.g., repeating a single phrase 50+ times) that were skewing sentiment analysis scores.
+
+### DeepL API
+* Translation (Section 3.3): Used to translate 5,723 non-English reviews into English. This tool was selected after local open-source LLMs failed to process the volume and slang nuances of the dataset.
+
+### Local LLMs (Various)
+* Feasibility Testing (Section 3.3): Attempted for translation tasks but were abandoned due to hardware crashes and slow processing speeds, motivating the switch to the DeepL API.
+  

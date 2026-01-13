@@ -1,0 +1,330 @@
+---
+title: "Exploring Popular Steam Game Reviews"
+author: "Alyssa Bernard"
+date: "2025-10-31"
+output: 
+  html_document: 
+    theme: cosmo
+    code_folding: hide
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+
+# if you switch to quarto, self contained html output
+
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(mosaic)
+
+game_reviews <- read_csv("game_reviews_17_var.csv")
+
+fav_theme <- function() {
+  rec_colors <- c(
+  "Recommended" = "seagreen3",
+  "Not Recommended" = "tomato2"
+)
+ list( 
+    scale_fill_manual(values = rec_colors),
+    theme(
+      panel.background = element_rect(fill = "grey90", color = "black", linewidth = 1),
+      panel.grid.major = element_line(color = "grey40"),
+      panel.grid.minor = element_line(color = "grey70", linetype = "dashed"),
+      plot.background = element_rect(fill = "white"),
+      plot.title = element_text(size = rel(1.5), face = "bold"),
+      axis.title = element_text(face = "bold")
+    )
+  )
+}
+
+```
+
+## Intro
+
+After all we went through to parse through the nine million game reviews
+that met the 30,000 total review criteria, and the efforts it took to
+tidy the data some, we can move onto answering our research questions
+and goals.
+
+After the peer review, I changed the scope of what I want to do. The
+questions we are trying to answer now are:
+
+1. How many Indie and AAA titles are present?  
+2. How many languages are present?  
+3. How many recommended and not recommended reviews are there in the dataset?  
+4. How does sentiment vary between AAA and Indie titles?  
+5. How does sentiment vary by language?  
+6. How does sentiment vary by playtime? 
+7. What keywords appear most frequently across all reviews, Indie reviews, and AAA reviews? across playtime categories? across top 5 languages? 
+
+## Distribution of Review Counts Across Games
+
+```{r}
+
+review_counts_summary <- favstats(game_reviews$total_reviews)
+
+review_counts_summary
+
+```
+
+## Recommended and Not Recommended Review Counts
+
+```{r}
+
+rec_counts <- game_reviews %>%
+  group_by(recommend) %>%
+  summarise(
+    count = n()
+  ) %>%
+  mutate(
+    percent = round(100 * count / sum(count), 1)
+  )
+
+rec_counts
+
+```
+
+## Indie v AAA Counts
+
+After collapsing duplicate labels (`Indie` and `indie` in the original data), accounting for 
+future duplicate labels, and counting by `game_id` we can see that the data includes 113 unique
+Indie titles, and 75 unique AAA titles. This shows that while game type is unevenly distributed, the dataset itself represents a relatively large sample of both major studios and independently owned ones. 
+
+```{r}
+
+indie_v_aaa <- game_reviews %>%
+  mutate(
+    game_type = case_when(
+      str_to_lower(game_type) == "indie" ~ "Indie",
+      str_to_lower(game_type) == "aaa" ~ "AAA", 
+      TRUE ~ "other" 
+    )
+  ) %>%
+  group_by(game_type) %>%
+  summarise(titles = n_distinct(game_id))
+
+  
+indie_v_aaa 
+
+```
+
+## Reccomendation Status Across Variables
+
+### By Indie and AAA
+
+```{r}
+
+game_reviews <- game_reviews %>%
+  mutate(
+    game_type = case_when(
+      str_to_lower(game_type) == "indie" ~ "Indie",
+      str_to_lower(game_type) == "aaa" ~ "AAA", 
+      TRUE ~ game_type
+    )
+  ) 
+
+rec_by_type <- game_reviews %>%
+  group_by(game_type, recommend) %>%
+  summarise(reviews = n(), .groups = "drop")
+
+rec_by_type # proportions 
+
+```
+
+```{r}
+
+rec_by_type_plot <- ggplot(rec_by_type, aes(x = game_type, y = reviews, fill = recommend)) +
+  geom_col(color = "black", position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Game Type",
+    x = "Game Type",
+    y = "Number of Reviews",
+    fill = "Recommendation"
+  ) +
+ fav_theme()
+
+rec_by_type_plot
+
+```
+
+### By Early Access Review
+
+```{r}
+
+game_reviews <- game_reviews %>%
+  mutate(
+    early_access = ifelse(is.na(early_access_review), "No", "Yes")
+  ) %>%
+  relocate(early_access, .after = early_access_review) 
+
+rec_by_early <- game_reviews %>%
+  group_by(game_type, early_access, recommend) %>%
+  summarise(reviews = n(), .groups = "drop")
+
+rec_by_early
+
+```
+
+```{r}
+
+rec_by_early_plot <- ggplot(rec_by_early, aes(x = early_access, y = reviews, fill = recommend)) +
+  geom_col(color = "black", position = "fill") +
+  facet_wrap(~game_type) + 
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation by Early Access Status",
+    x = "Early Access?",
+    y = "Number of Reviews",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_early_plot 
+
+```
+
+### By Playtime 
+
+#### Attempt 1, no categorization
+
+```{r}
+
+rec_by_playtime_plot <- ggplot(game_reviews, aes(x = recommend, y = playtime, fill = recommend)) +
+  geom_boxplot(color = "black", alpha = 0.6) +
+  facet_wrap(~game_type) +
+  labs(
+    title = "Playtime Distribution by Recommendation and Game Type",
+    x = "Recommendation",
+    y = "Playtime (hours)",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_playtime_plot
+
+```
+
+A lot of the playtimes in this dataset are close to zero, so we really can't see anything here. I want to try breaking it into categories. 
+
+#### Attempt 2, 4 bin categorization
+
+```{r}
+
+game_reviews <- game_reviews %>%
+  mutate(
+    playtime_cat = case_when(
+       playtime <= 15 ~ "Low (≤ 15 hrs)",
+       playtime > 15 & playtime <= 150 ~ "Med (15–150 hrs)", 
+       playtime > 150 & playtime <= 600 ~ "High (150–600 hrs)",
+       playtime > 600 ~ "Very High (> 600 hrs)"
+    ),
+    playtime_cat = factor(
+      playtime_cat,
+      levels = c(
+        "Low (≤ 15 hrs)", 
+        "Med (15–150 hrs)",
+        "High (150–600 hrs)", 
+        "Very High (> 600 hrs)"),
+        ordered = T)
+  ) %>%
+  relocate(playtime_cat, .after = playtime)
+  
+```
+
+```{r}
+rec_by_playtime_cat_plot <- ggplot(game_reviews, aes(x = recommend, y = playtime, fill = recommend)) +
+  geom_boxplot(color = "black", alpha = 0.6) +
+  facet_wrap(~playtime_cat) +
+  labs(
+    title = "Playtime Distribution by Recommendation",
+    x = "Recommendation",
+    y = "Playtime (hours)",
+    fill = "Recommendation"
+  ) +
+ fav_theme()
+
+rec_by_playtime_cat_plot
+```
+
+Still too compressed with the outliers, going to try a side-by-side bar chart like our Movie Budget ex. from W03:
+
+```{r}
+rec_by_playtime_cat_plot_2 <- ggplot(game_reviews, aes( x = playtime_cat, fill = recommend
+)) +
+  geom_bar(position = "fill", color = "black") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation Distribution by Playtime Category",
+    x = "Playtime Category",
+    y = "Percentage of Reviews",
+    fill = "Recommendation"
+  ) +
+ fav_theme()
+
+rec_by_playtime_cat_plot_2 # maybe another smaller cat, histogram or summary table for counts of numbers of reviews
+```
+
+Finally, we can see most reviews across all playtime categories are positive, with the proportion of recommended reviews staying relatively high. However, players at the lowest and highest playtime levels show slightly more negative reviews than those in the middle ranges. 
+
+#### Attempt 3, 8 bin categorization 
+To take a further look into how playtime may affect review recommendation status, I wanted to split the categories into even smaller bins and see how the numbers were distributed. 
+
+```{r}
+
+game_reviews <- game_reviews %>%
+  mutate(
+    playtime_subcat = case_when(
+      playtime < 1 ~ "< 1 hr", 
+      playtime >= 1 & playtime < 5 ~ "1–5 hrs",
+      playtime >= 5 & playtime < 15 ~ "5–15 hrs",
+      playtime >= 15 & playtime < 50 ~ "15–50 hrs",
+      playtime >= 50 & playtime < 150 ~ "50–150 hrs",
+      playtime >= 150 & playtime < 300 ~ "150–300 hrs",
+      playtime >= 300 & playtime < 600 ~ "300–600 hrs",
+      playtime >= 600 ~ "> 600 hrs"
+    ),
+    playtime_subcat = factor(
+      playtime_subcat,
+      levels = c(
+        "< 1 hr", "1–5 hrs", "5–15 hrs", "15–50 hrs", "50–150 hrs",
+        "150–300 hrs", "300–600 hrs", "> 600 hrs"
+      ), ordered = T)
+  ) %>%
+  relocate(playtime_subcat, .after = playtime_cat)
+
+game_reviews %>%
+  count(Playtime = playtime_subcat)
+
+# write_csv(game_reviews, "game_reviews_20_var.csv")
+```
+
+```{r}
+
+game_reviews %>%
+  count(playtime_subcat, recommend) %>%
+  group_by(playtime_subcat) %>%
+  mutate(percent = round(100 * n / sum(n), 1))
+
+```
+
+```{r}
+rec_by_playtime_subcat_plot <- ggplot(game_reviews, aes( x = playtime_subcat, fill = recommend)) +
+  geom_bar(position = "fill", color = "black") +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Recommendation Distribution by Playtime Subcategory",
+    x = "Playtime Subcategory",
+    y = "Percentage of Reviews",
+    fill = "Recommendation"
+  ) +
+  fav_theme()
+
+rec_by_playtime_subcat_plot
+```
+
+Moving onto sentiment analysis, you can find that outlined in `sentiment_analysis.Rmd`

@@ -1,0 +1,7 @@
+Navigating this project is kind of tough. It's like the entire section of my brain that worked to create this is in here. As a viewer, start with the Data Story, then the Full Data Exploration. And from there I would do the data tidying and sampling rmd/html, followed by the data exploration rmd/html, and then the sentiment analysis rmd/html, and finally, the works cited/ai usage statement rmd/html. 
+
+For a quick project summary, this work explores the sentiment of Steam game reviews based on four different variables: developing studio, playtime, recommendation status, and language. 
+
+This project uses the packages sentimentr, tidyverse, mosaic, and knitr. Main concepts utilized were sentiment analysis, creation of unique variables based on preexisting variables, data visualization, sampling from a large dataset, custom functions for unique ggplot rendering, ethical AI usage, data wrangling (conversion of data types, standardization of data, relocating columns, etc), data joining (learned in R4DS), and basic data analysis (learned in DWD sequence). 
+
+For future work, I would work out of folders with R scripts instead of Rmd files for each "section" of this project to make viewer navigation, my own organization, and reproduction easier. Also, I would be interested to explore other techniques for sampling, like the 10% from each .csv method or other alternative ideas. The sampling definitely presented the largest, most interesting, hurdle of my data science academic career so far, and I can see myself actually enjoying trying new ways. 
